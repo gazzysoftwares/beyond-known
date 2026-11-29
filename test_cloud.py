@@ -1,5 +1,5 @@
 """Offline tests for persistence, locking, idempotency, quotas, media cleanup and reconciliation."""
-import json, os, sqlite3, tempfile, time, unittest
+import json, os, sqlite3, tempfile, time, unittest, unittest.mock
 from pathlib import Path
 from unittest.mock import patch
 import main, store, media
@@ -238,6 +238,16 @@ class AIProviderTests(unittest.TestCase):
             self.assertEqual(url, main.GITHUB_MODELS_URL)
             self.assertEqual(kw['headers']['Authorization'], 'Bearer ghs_test')
             self.assertEqual(kw['json']['response_format'], {'type': 'json_object'})
+
+    def test_gemini_without_model_is_skipped_and_failures_fall_back(self):
+        with patch.dict(os.environ, {**self.ENV, 'GEMINI_API_KEY': 'k', 'GEMINI_MODEL': ''}):
+            self.assertEqual(main.ai_providers(), ['github'])
+        with patch.dict(os.environ, {**self.ENV, 'GEMINI_API_KEY': 'k', 'GEMINI_MODEL': 'gemini-x'}), patch.object(main.requests, 'post') as post:
+            bad = unittest.mock.Mock(ok=False, status_code=429, text='quota')
+            good = unittest.mock.Mock(ok=True); good.json.return_value = {'choices': [{'message': {'content': '{"ok": true}'}}]}
+            post.side_effect = [bad, good]
+            self.assertEqual(main.ai('p', {}), {'ok': True})
+            self.assertEqual(post.call_args_list[1][0][0], main.GITHUB_MODELS_URL)
 
     def test_small_context_providers_get_compact_input(self):
         evidence = [{'kind': 'evidence', 'url': f'https://s{i}.example/a', 'text': 'x' * 3000} for i in range(60)]
