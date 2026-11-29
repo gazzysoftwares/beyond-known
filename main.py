@@ -176,11 +176,14 @@ def ai_call(provider, prompt, data):
         # then try the next-best Flash model before giving up on Gemini.
         body={'systemInstruction':{'parts':[{'text':system}]},'contents':[{'parts':[{'text':user}]}],
               'generationConfig':{'responseMimeType':'application/json','temperature':0.2}}
-        last=''
-        for name in gemini_models(key)[:limit('GEMINI_MAX_MODELS',3)]:
+        last='';ranked=gemini_models(key)
+        LOG.info('Gemini models to try: %s',', '.join(ranked[:limit('GEMINI_MAX_MODELS',3)]))
+        for name in ranked[:limit('GEMINI_MAX_MODELS',3)]:
             for attempt in range(limit('GEMINI_RETRIES',2)+1):
                 check_deadline('AI request')
-                r=requests.post(f'{GEMINI_API}/models/{name}:generateContent',headers={'x-goog-api-key':key},json=body,timeout=max(10,min(120,time_left())))
+                try: r=requests.post(f'{GEMINI_API}/models/{name}:generateContent',headers={'x-goog-api-key':key},json=body,timeout=max(10,min(limit('GEMINI_TIMEOUT_SECONDS',75),time_left())))
+                except requests.RequestException as e:
+                    last=f'Gemini {name}: {type(e).__name__}';break      # hung/overloaded: next model
                 if r.ok:
                     RUN['ai_model']=name
                     return parse_json(''.join(p.get('text','') for p in r.json()['candidates'][0]['content']['parts']))
