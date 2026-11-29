@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: python -m pip install --disable-pip-version-check -q -r requirements.txt
+      - name: Ensure FFmpeg and fonts
+        run: |
+          missing=""
+          command -v ffmpeg >/dev/null || missing="$missing ffmpeg"
+          fc-list 2>/dev/null | grep -qi 'DejaVuSans' || missing="$missing fonts-dejavu-core"
+          if [ -n "$missing" ]; then echo "installing:$missing"; sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $missing; fi
+      - name: Unit tests (offline, no secrets)
+        run: python -m unittest -v
+      - name: Render demo carousel and reel
+        env:
+          DB_BACKEND: sqlite
+        run: |
+          python main.py demo --format carousel
+          python main.py demo --format reel
+          ls -la output/demo-carousel output/demo-reel

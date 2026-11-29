@@ -2,6 +2,5 @@ requests>=2.32,<3
 beautifulsoup4>=4.12,<5
 python-dotenv>=1,<2
 Pillow>=10,<13
-boto3>=1.35,<2
 tzdata>=2025.1
 lxml>=5,<7

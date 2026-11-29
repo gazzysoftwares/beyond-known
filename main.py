@@ -1,5 +1,5 @@
 from __future__ import annotations
-import argparse, datetime as dt, email.utils, hashlib, json, logging, os, re, shutil, sqlite3, subprocess, time, uuid
+import argparse, datetime as dt, email.utils, json, logging, math, os, re, shutil, subprocess, time, uuid
 from pathlib import Path
 from urllib.parse import urlparse, quote
 from zoneinfo import ZoneInfo
@@ -7,13 +7,24 @@ import requests
 from bs4 import BeautifulSoup
 from dotenv import load_dotenv
 from PIL import Image, ImageDraw, ImageFont
+import store as state_store, media as media_host
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / '.env')
 OUT = ROOT / 'output'
-LOG = logging.getLogger('beyond-known')
+LOG = logging.getLogger('beyond-known'); LOG.setLevel(logging.INFO)
+# Run-scoped context: one shared deadline (monotonic seconds) and the store used for quota checks.
+RUN = {'deadline': None, 'store': None}
+class QuotaExceeded(RuntimeError): pass
+def limit(name, default): return int(env(name, str(default)))
+def pacific_day(): return dt.datetime.now(ZoneInfo('America/Los_Angeles')).date().isoformat()
+def time_left(): return float('inf') if RUN['deadline'] is None else RUN['deadline']-time.monotonic()
+def check_deadline(stage):
+    if time_left()<=0: raise TimeoutError('Run deadline reached before '+stage)
+def take_quota(st, resource, amount, cap, period):
+    if not st.consume_quota(period, resource, amount, cap): raise QuotaExceeded(f'Free-tier guard: {resource} limit {cap} reached for {period}')
 
-def env(name, default=''): return os.getenv(name, default).strip()
+def env(name, default=''): return (os.getenv(name) or default).strip()  # empty == unset (GitHub passes unset vars as '')
 def enabled(name): return env(name).lower() in ('1','true','yes')
 def now(): return dt.datetime.now(ZoneInfo(env('TIMEZONE','Asia/Kolkata')))
 def channels():
@@ -88,10 +99,13 @@ def ai(prompt, data):
     key=env('GEMINI_API_KEY'); model=env('GEMINI_MODEL')
     if not key or not model: raise RuntimeError('Set GEMINI_API_KEY and GEMINI_MODEL in .env')
     if not re.fullmatch(r'[\w.-]+',model): raise ValueError('Invalid Gemini model')
+    # Free-tier guard: Gemini daily quotas reset at midnight Pacific time.
+    if RUN['store']: take_quota(RUN['store'],'gemini_requests',1,limit('GEMINI_DAILY_REQUEST_LIMIT',6),'gemini:'+pacific_day())
+    check_deadline('Gemini request')
     r=requests.post(f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',headers={'x-goog-api-key':key},json={
-        'systemInstruction':{'parts':[{'text':(ROOT/'editorial.md').read_text()+'\n'+prompt}]},
+        'systemInstruction':{'parts':[{'text':(ROOT/'editorial.md').read_text(encoding='utf-8')+'\n'+prompt}]},
         'contents':[{'parts':[{'text':json.dumps(data,ensure_ascii=False)}]}],
-        'generationConfig':{'responseMimeType':'application/json','temperature':0.2}},timeout=120)
+        'generationConfig':{'responseMimeType':'application/json','temperature':0.2}},timeout=max(10,min(120,time_left())))
     if not r.ok: raise RuntimeError(f'Gemini HTTP {r.status_code}; check model, quota and credentials')
     return json.loads(''.join(p.get('text','') for p in r.json()['candidates'][0]['content']['parts']))
 
@@ -200,19 +214,7 @@ def render(p,folder,fmt):
 def caption(p):
     return p['caption']+'\n\nSources:\n'+'\n'.join(s['url'] for s in p['sources'])+'\n\n'+' '.join(p['hashtags'])
 
-def upload(paths):
-    import boto3
-    required=['S3_ENDPOINT_URL','S3_ACCESS_KEY_ID','S3_SECRET_ACCESS_KEY','S3_BUCKET','S3_PUBLIC_BASE_URL']
-    if any(not env(x) for x in required): raise RuntimeError('Configure object storage in .env')
-    base=env('S3_PUBLIC_BASE_URL').rstrip('/')
-    if not base.startswith('https://'): raise ValueError('Public media base must be HTTPS')
-    client=boto3.client('s3',endpoint_url=env('S3_ENDPOINT_URL'),aws_access_key_id=env('S3_ACCESS_KEY_ID'),aws_secret_access_key=env('S3_SECRET_ACCESS_KEY'),region_name='auto')
-    urls=[]
-    for path in paths:
-        key=f'beyond-known/{uuid.uuid4().hex}/{path.name}'
-        client.upload_file(str(path),env('S3_BUCKET'),key,ExtraArgs={'ContentType':'video/mp4' if path.suffix=='.mp4' else 'image/jpeg'})
-        url=base+'/'+quote(key);r=requests.head(url,timeout=20);r.raise_for_status();urls.append(url)
-    return urls
+def ig_configured(): return bool(env('IG_USER_ID') and env('IG_ACCESS_TOKEN') and env('IG_API_VERSION'))
 
 def ig(method,path,params):
     ver=env('IG_API_VERSION');token=env('IG_ACCESS_TOKEN')
@@ -222,12 +224,14 @@ def ig(method,path,params):
     return r.json()
 
 def wait_container(cid):
-    for _ in range(36):
+    # One shared run deadline bounds every wait, so a slow Meta queue cannot blow the 20-minute budget.
+    stop=time.monotonic()+min(limit('IG_CONTAINER_WAIT_SECONDS',300),max(0,time_left()))
+    while True:
         state=ig('GET',cid,{'fields':'status_code'}).get('status_code')
         if state=='FINISHED': return
         if state in ('ERROR','EXPIRED','PUBLISHED'): raise RuntimeError('Unexpected container state: '+state)
-        time.sleep(10)
-    raise RuntimeError('Instagram media processing timeout')
+        if time.monotonic()+6>stop: raise TimeoutError('Instagram media processing timeout')
+        time.sleep(6)
 
 def create_container(urls,fmt,cap):
     user=env('IG_USER_ID')
@@ -236,52 +240,227 @@ def create_container(urls,fmt,cap):
     if fmt=='reel':
         cid=ig('POST',user+'/media',{'media_type':'REELS','video_url':urls[0],'caption':cap,'share_to_feed':'true'})['id']
     else:
-        children=[]
-        for url in urls:
-            child=ig('POST',user+'/media',{'image_url':url,'is_carousel_item':'true'})['id'];wait_container(child);children.append(child)
+        # Create every child first so Meta processes them in parallel, then wait on each.
+        children=[ig('POST',user+'/media',{'image_url':url,'is_carousel_item':'true'})['id'] for url in urls]
+        for child in children: wait_container(child)
         cid=ig('POST',user+'/media',{'media_type':'CAROUSEL','children':','.join(children),'caption':cap})['id']
     wait_container(cid);return cid
 
-def database():
-    db=sqlite3.connect(ROOT/'state.sqlite3',timeout=15)
-    db.execute('CREATE TABLE IF NOT EXISTS jobs(day TEXT PRIMARY KEY,status TEXT,topic TEXT,container TEXT,media TEXT)');db.commit();return db
+def ig_publish_allowed():
+    """Instagram's own rolling 24 h API publishing limit (content_publishing_limit)."""
+    try:
+        data=ig('GET',env('IG_USER_ID')+'/content_publishing_limit',{'fields':'quota_usage,config'}).get('data') or [{}]
+        used=data[0].get('quota_usage');total=(data[0].get('config') or {}).get('quota_total')
+        if isinstance(used,int) and isinstance(total,int) and used>=total: return False
+    except Exception as e: LOG.warning('Could not read content_publishing_limit (%s); relying on IG_DAILY_PUBLISH_LIMIT',e)
+    return True
+
+def publish_container(st, day, cid):
+    """The only place media_publish is called. Each call is counted against the daily cap first."""
+    take_quota(st,'ig_publish',1,limit('IG_DAILY_PUBLISH_LIMIT',1),'ig:'+day)
+    if not ig_publish_allowed(): raise QuotaExceeded('Instagram content_publishing_limit reached')
+    return ig('POST',env('IG_USER_ID')+'/media_publish',{'creation_id':cid})['id']
+
+def reconcile(st):
+    """Resolve jobs left in 'publishing' by an interrupted run, by asking Instagram what happened.
+    Never republishes blindly: a container Instagram reports as PUBLISHED is only recorded."""
+    for job in st.jobs_with_status('publishing'):
+        day,cid=str(job['day']),job.get('container') or ''
+        if not cid: LOG.error('%s is publishing without a container id: verify on Instagram, then fix the row manually',day);continue
+        try: state=ig('GET',cid,{'fields':'status_code'}).get('status_code')
+        except Exception as e: LOG.warning('Reconcile %s: container lookup failed (%s)',day,e);continue
+        if state=='PUBLISHED':
+            st.transition(day,'publishing',status='published',lease_expires=None,error='reconciled: container already published')
+            LOG.info('Reconciled %s as published',day)
+        elif state=='FINISHED':
+            mid=publish_container(st,day,cid)
+            st.transition(day,'publishing',status='published',media=mid,lease_expires=None)
+            LOG.info('Reconciled %s: published pending container %s',day,mid)
+        elif state in ('ERROR','EXPIRED'):
+            st.transition(day,'publishing',status='failed',error='container '+state+'; nothing was published')
+            LOG.warning('Reconciled %s: container %s, marked failed',day,state)
+        else: LOG.info('Reconcile %s: container still %s',day,state)
+
+def cleanup_media(st, host, day=None, older_than=None):
+    objects=[o for o in st.active_media(day=day,older_than=older_than) if o['backend']==host.name]
+    if not objects: return 0
+    host.delete([o['object_key'] for o in objects]);st.mark_media_deleted([o['id'] for o in objects])
+    LOG.info('Deleted %s temporary media object(s)',len(objects));return len(objects)
+
+def upload(st, host, day, paths):
+    size=sum(p.stat().st_size for p in paths);cap=limit('STORAGE_MAX_BYTES',500*1024**2)
+    if st.active_media_bytes()+size>cap: raise QuotaExceeded(f'Free-tier guard: media storage would exceed STORAGE_MAX_BYTES={cap}')
+    urls=[]
+    for path in paths:
+        check_deadline('media upload')
+        key,url=host.upload(path,media_host.new_key(day,path))
+        st.add_media(day,host.name,key,url,path.stat().st_size)  # recorded before use so cleanup never misses it
+        media_host.verify_public(url);urls.append(url)
+    return urls
+
+def collect_analytics(st):
+    days=limit('ANALYTICS_DAYS',7)
+    if days<=0 or not ig_configured(): return
+    since=(now().date()-dt.timedelta(days=days)).isoformat()
+    for job in st.published_since(since):
+        mid=job.get('media') or ''
+        if not mid.isdigit(): continue
+        try:
+            try: metrics={m['name']:(m.get('values') or [{}])[0].get('value') for m in ig('GET',mid+'/insights',{'metric':env('IG_INSIGHT_METRICS','reach,likes,comments,saved,shares,views')}).get('data',[])}
+            except RuntimeError: metrics=ig('GET',mid,{'fields':'like_count,comments_count'})
+            st.upsert_analytics(mid,str(job['day']),metrics)
+        except Exception as e: LOG.warning('Analytics for %s unavailable (%s)',mid,e)
+
+def resolve_format(force_format=None):
+    fmt=force_format or env('CONTENT_FORMAT','alternate')
+    fmt=('carousel' if now().date().toordinal()%2==0 else 'reel') if fmt=='alternate' else fmt
+    if fmt not in ('carousel','reel'): raise ValueError('Invalid CONTENT_FORMAT')
+    return fmt
+
+def preflight(fmt, need_ai=True):
+    """Configuration problems are caught BEFORE the day is claimed, so they never burn an attempt."""
+    problems=[]
+    if need_ai and not (env('GEMINI_API_KEY') and env('GEMINI_MODEL')): problems.append('GEMINI_API_KEY and GEMINI_MODEL are required')
+    if fmt=='reel' and not shutil.which('ffmpeg'): problems.append('FFmpeg is required for reels')
+    for role in ('headline','body','mono'):
+        try: font(20,role)
+        except RuntimeError: problems.append(f'No usable {role} font'); break
+    if enabled('AUTO_PUBLISH'):
+        if not env('IG_USER_ID').isdigit() or not env('IG_ACCESS_TOKEN') or not re.fullmatch(r'v\d+\.\d+',env('IG_API_VERSION')): problems.append('AUTO_PUBLISH needs IG_USER_ID, IG_ACCESS_TOKEN and IG_API_VERSION')
+        if media_host.backend_name()=='none': problems.append('AUTO_PUBLISH needs a media backend (Supabase Storage, Cloudinary or S3)')
+    if problems: raise RuntimeError('Preflight failed: '+'; '.join(problems))
+
+def enforce_limits(st):
+    size=st.db_size();cap=limit('DB_MAX_BYTES',400*1024**2)
+    if size is not None and size>cap: raise QuotaExceeded(f'Free-tier guard: database is {size} bytes, above DB_MAX_BYTES={cap}')
+    if env('GITHUB_ACTIONS')=='true':
+        used=st.quota_used('actions:'+dt.datetime.now(dt.timezone.utc).strftime('%Y-%m'),'actions_seconds')/60
+        budget=limit('ACTIONS_MONTHLY_MINUTES_BUDGET',1200)
+        if used>=budget: raise QuotaExceeded(f'Free-tier guard: {used:.0f} of ACTIONS_MONTHLY_MINUTES_BUDGET={budget} Actions minutes used this month')
+
+class EventBuffer(logging.Handler):
+    """Keeps this run's log lines so they can be persisted (one request) when the run ends."""
+    def __init__(self, run_id, day):
+        super().__init__(logging.INFO);self.run_id,self.day,self.events=run_id,day,[]
+    def emit(self, record):
+        if len(self.events)<200: self.events.append({'run_id':self.run_id,'day':self.day,'level':record.levelname.lower(),'message':self.format(record)[:1000],'created_at':state_store.utcnow().isoformat()})
+
+def run_identity():
+    if env('GITHUB_RUN_ID'): return f"gh-{env('GITHUB_RUN_ID')}-{env('GITHUB_RUN_ATTEMPT','1')}-{uuid.uuid4().hex[:6]}", env('GITHUB_EVENT_NAME','github')
+    return 'local-'+uuid.uuid4().hex[:12], 'local'
 
 def daily(force_format=None):
-    day=now().date().isoformat();db=database()
-    # Claim a date atomically. Failed or ambiguous publication needs manual reconciliation.
-    try: db.execute('INSERT INTO jobs VALUES (?, ?, ?, ?, ?)',(day,'running','','',''));db.commit()
-    except sqlite3.IntegrityError: LOG.info('Already reserved %s; no duplicate run',day);return
-    fmt=force_format or env('CONTENT_FORMAT','alternate');fmt=('carousel' if now().date().toordinal()%2==0 else 'reel') if fmt=='alternate' else fmt
-    folder=OUT/day
+    started=time.monotonic();RUN['deadline']=started+limit('RUN_DEADLINE_MINUTES',17)*60
+    day=now().date().isoformat();fmt=resolve_format(force_format)
+    preflight(fmt)
+    st=state_store.open_store(ROOT);st.check_schema();RUN['store']=st
+    run_id,trigger=run_identity();buf=EventBuffer(run_id,day);LOG.addHandler(buf)
+    st.start_run(run_id,day,trigger);outcome='error'
     try:
-        if fmt not in ('carousel','reel'): raise ValueError('Invalid CONTENT_FORMAT')
-        history=[r[0] for r in db.execute("SELECT topic FROM jobs WHERE status IN ('published','draft') ORDER BY day DESC LIMIT 30")]
-        p=editorial(collect_telegram(),collect_rss(),history)
-        if p['topic'].casefold() in [x.casefold() for x in history]: raise ValueError('Duplicate topic')
-        paths=render(p,folder,fmt);cap=caption(p)
-        (folder/'package.json').write_text(json.dumps(p,indent=2,ensure_ascii=False),encoding='utf-8');(folder/'caption.txt').write_text(cap,encoding='utf-8')
-        (folder/'accessibility.txt').write_text('\n'.join(s['heading']+' — '+s['body'] for s in p['slides']),encoding='utf-8')
-        db.execute("UPDATE jobs SET topic=?,status='draft' WHERE day=?",(p['topic'],day));db.commit()
-        if enabled('AUTO_PUBLISH'):
-            cid=create_container(upload(paths),fmt,cap)
-            db.execute("UPDATE jobs SET status='publishing',container=? WHERE day=?",(cid,day));db.commit()
-            result=ig('POST',env('IG_USER_ID')+'/media_publish',{'creation_id':cid})
-            db.execute("UPDATE jobs SET status='published',media=? WHERE day=?",(result['id'],day));db.commit();LOG.info('Published %s',result['id'])
-        else: LOG.info('Saved draft: %s',folder)
-    except Exception as e:
-        db.execute("UPDATE jobs SET status='failed' WHERE day=? AND status NOT IN ('publishing','published')",(day,));db.commit();LOG.error('Stopped safely: %s',e);raise
-    finally: db.close()
+        enforce_limits(st)
+        st.prune_events(state_store.utcnow()-dt.timedelta(days=limit('EVENT_RETENTION_DAYS',90)))
+        host=media_host.open_media() if enabled('AUTO_PUBLISH') else None
+        if ig_configured():
+            try: reconcile(st)
+            except QuotaExceeded: raise
+            except Exception as e: LOG.error('Reconciliation failed: %s',e)
+        if host:
+            try: cleanup_media(st,host,older_than=state_store.utcnow()-dt.timedelta(hours=limit('MEDIA_RETENTION_HOURS',24)))
+            except Exception as e: LOG.warning('Stale media cleanup failed: %s',e)
+        claim=st.claim(day,run_id,limit('LEASE_MINUTES',30)*60,limit('MAX_ATTEMPTS_PER_DAY',2))
+        if not claim.get('claimed'):
+            LOG.info('Day %s already %s (attempt %s); no duplicate run',day,claim.get('status'),claim.get('attempts'));outcome='skipped';return
+        folder=OUT/day
+        try:
+            history=st.recent_topics(30)
+            p=editorial(collect_telegram(),collect_rss(),history)
+            if p['topic'].casefold() in [x.casefold() for x in history]: raise ValueError('Duplicate topic')
+            check_deadline('rendering')
+            paths=render(p,folder,fmt);cap=caption(p)
+            (folder/'package.json').write_text(json.dumps(p,indent=2,ensure_ascii=False),encoding='utf-8');(folder/'caption.txt').write_text(cap,encoding='utf-8')
+            (folder/'accessibility.txt').write_text('\n'.join(s['heading']+' — '+s['body'] for s in p['slides']),encoding='utf-8')
+            st.update_job(day,run_id,status='draft',topic=p['topic'],format=fmt,package=p);outcome='draft'
+            if host:
+                if st.quota_used('ig:'+day,'ig_publish')>=limit('IG_DAILY_PUBLISH_LIMIT',1): raise QuotaExceeded('IG_DAILY_PUBLISH_LIMIT already used today')
+                cid=create_container(upload(st,host,day,paths),fmt,cap)
+                check_deadline('publishing')
+                # Persist the container BEFORE publishing: an interruption is then reconcilable, never re-posted.
+                st.update_job(day,run_id,status='publishing',container=cid)
+                mid=publish_container(st,day,cid)
+                st.update_job(day,run_id,status='published',media=mid,lease_expires=None);outcome='published';LOG.info('Published %s',mid)
+                try: cleanup_media(st,host,day=day)
+                except Exception as e: LOG.warning('Media cleanup deferred to next run: %s',e)
+            else: LOG.info('Saved draft: %s',folder)
+        except Exception as e:
+            err=f'{type(e).__name__}: {e}'[:500]
+            try:
+                for status in ('running','draft'): st.transition(day,status,run_id=run_id,status='failed',error=err)
+            except Exception as e2: LOG.error('Could not record failure (lease will expire): %s',e2)
+            LOG.error('Stopped safely: %s',e);raise
+        try: collect_analytics(st)
+        except Exception as e: LOG.warning('Analytics skipped: %s',e)
+    finally:
+        seconds=int(time.monotonic()-started)
+        try:
+            if env('GITHUB_ACTIONS')=='true':
+                # Runner minutes are billed rounded up; add an allowance for checkout/setup steps.
+                billed=(math.ceil(seconds/60)+limit('ACTIONS_SETUP_MINUTES',2))*60
+                st.consume_quota('actions:'+dt.datetime.now(dt.timezone.utc).strftime('%Y-%m'),'actions_seconds',billed,10**12)
+            st.finish_run(run_id,outcome,seconds)
+            LOG.removeHandler(buf);st.add_events(buf.events)
+        except Exception as e: LOG.warning('Could not persist run summary: %s',e)
+        finally:
+            LOG.removeHandler(buf);RUN.update(deadline=None,store=None);st.close()
+
+def check(fmt, media_roundtrip=False):
+    """Validate configuration, database schema and quotas without generating or publishing anything."""
+    report={'format':fmt,'db_backend':None,'media_backend':media_host.backend_name(),'auto_publish':enabled('AUTO_PUBLISH')}
+    preflight(fmt,need_ai=bool(env('GEMINI_API_KEY')))
+    report['gemini_configured']=bool(env('GEMINI_API_KEY') and env('GEMINI_MODEL'))
+    st=state_store.open_store(ROOT)
+    try:
+        report['db_backend']=st.name;report['schema_version']=st.check_schema();report['db_bytes']=st.db_size()
+        enforce_limits(st)
+        month=dt.datetime.now(dt.timezone.utc).strftime('%Y-%m');day=now().date().isoformat()
+        report['quota']={'gemini_requests_today':st.quota_used('gemini:'+pacific_day(),'gemini_requests'),
+                         'ig_publish_today':st.quota_used('ig:'+day,'ig_publish'),
+                         'actions_minutes_this_month':round(st.quota_used('actions:'+month,'actions_seconds')/60),
+                         'active_media_bytes':st.active_media_bytes()}
+        report['today']=st.get_job(day)
+        if report['today'] and report['today'].get('package'): report['today']['package']='(stored)'
+        if media_roundtrip:
+            host=media_host.open_media();probe=OUT/'probe.jpg';OUT.mkdir(exist_ok=True)
+            Image.new('RGB',(8,8),BG).save(probe)
+            key,url=host.upload(probe,media_host.new_key('probe',probe))
+            try: media_host.verify_public(url)
+            finally: host.delete([key]);probe.unlink()
+            report['media_roundtrip']='ok'
+        if ig_configured(): report['instagram_user']=ig('GET',env('IG_USER_ID'),{'fields':'username'}).get('username')
+    finally: st.close()
+    print(json.dumps(report,indent=2,default=str))
 
 def demo(fmt):
     p={'category':'DESIGN DEMO','topic':'Curiosity without limits','slides':[{'heading':a,'body':b} for a,b in [('QUESTION EVERYTHING.','A visual prototype for a more curious world.'),('START WITH A QUESTION.','The best stories turn complicated ideas into clear explanations.'),('LOOK FOR EVIDENCE.','A strong claim deserves strong evidence.'),('KEEP THE NUANCE.','Good science communication makes room for uncertainty.'),('STAY CURIOUS.','Beyond Known. A new perspective every day.')]]}
     render(p,OUT/('demo-'+fmt),fmt);print('Demo only — never published.')
 
 def main():
-    logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s');a=argparse.ArgumentParser();a.add_argument('command',choices=['sources','run','daemon','demo']);a.add_argument('--format',choices=['carousel','reel']);args=a.parse_args()
+    logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s')
+    a=argparse.ArgumentParser(description='Beyond Known daily studio')
+    a.add_argument('command',choices=['sources','run','check','migrate','daemon','demo'])
+    a.add_argument('--format',choices=['carousel','reel'])
+    a.add_argument('--media',action='store_true',help='check: also upload, verify and delete a probe file')
+    args=a.parse_args()
     if args.command=='sources': print(json.dumps({'telegram':collect_telegram(),'rss':collect_rss()},indent=2,ensure_ascii=False))
     elif args.command=='demo': demo(args.format or 'carousel')
     elif args.command=='run': daily(args.format)
+    elif args.command=='check': check(resolve_format(args.format),args.media)
+    elif args.command=='migrate':
+        st=state_store.open_store(ROOT)
+        try: print(f'{st.name} schema version {st.check_schema()}' + (' (Supabase migrations are applied from supabase/migrations)' if st.name=='supabase' else ''))
+        finally: st.close()
     else:
+        # Local fallback only. In the cloud, GitHub Actions' schedule replaces this polling loop.
+        if env('GITHUB_ACTIONS')=='true': raise SystemExit('daemon is for local machines; use the scheduled workflow on GitHub Actions')
         hh,mm=map(int,env('POST_TIME','19:30').split(':'));assert 0<=hh<24 and 0<=mm<60
         while True:
             t=now()

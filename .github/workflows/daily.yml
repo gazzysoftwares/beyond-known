@@ -1,0 +1,115 @@
+name: Daily post
+
+on:
+  schedule:
+    # 13:23 UTC = 18:53 Asia/Kolkata. Scheduled runs are often delayed at busy times (especially
+    # the top of the hour), so it starts ahead of the 19:30 target and off the hour.
+    - cron: '23 13 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'check = validate config/DB/quotas only; check-media = also upload+delete a probe; run = full daily run'
+        type: choice
+        options: [check, check-media, run]
+        default: check
+      format:
+        description: 'Content format override'
+        type: choice
+        options: [auto, carousel, reel]
+        default: auto
+
+permissions:
+  contents: read
+
+# Serialise runs: a manual dispatch never overlaps the scheduled one (the DB lease is the second line of defence).
+concurrency:
+  group: beyond-known-daily
+  cancel-in-progress: false
+
+jobs:
+  daily:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # Secrets (Settings -> Secrets and variables -> Actions -> Secrets)
+      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+      CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+      S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+      S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+      # Non-secret configuration (… -> Variables). Unset variables fall back to code defaults.
+      SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+      SUPABASE_BUCKET: ${{ vars.SUPABASE_BUCKET }}
+      DB_BACKEND: supabase
+      MEDIA_BACKEND: ${{ vars.MEDIA_BACKEND }}
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+      AUTO_PUBLISH: ${{ vars.AUTO_PUBLISH }}
+      CONTENT_FORMAT: ${{ vars.CONTENT_FORMAT }}
+      TIMEZONE: ${{ vars.TIMEZONE }}
+      PRIMARY_CHANNEL: ${{ vars.PRIMARY_CHANNEL }}
+      TELEGRAM_CHANNELS: ${{ vars.TELEGRAM_CHANNELS }}
+      RSS_FEEDS: ${{ vars.RSS_FEEDS }}
+      MIN_BRAND_FIT: ${{ vars.MIN_BRAND_FIT }}
+      IG_USER_ID: ${{ vars.IG_USER_ID }}
+      IG_API_VERSION: ${{ vars.IG_API_VERSION }}
+      CLOUDINARY_CLOUD_NAME: ${{ vars.CLOUDINARY_CLOUD_NAME }}
+      CLOUDINARY_API_KEY: ${{ vars.CLOUDINARY_API_KEY }}
+      S3_ENDPOINT_URL: ${{ vars.S3_ENDPOINT_URL }}
+      S3_BUCKET: ${{ vars.S3_BUCKET }}
+      S3_PUBLIC_BASE_URL: ${{ vars.S3_PUBLIC_BASE_URL }}
+      # Free-tier guards (see DEPLOYMENT.md)
+      GEMINI_DAILY_REQUEST_LIMIT: ${{ vars.GEMINI_DAILY_REQUEST_LIMIT }}
+      IG_DAILY_PUBLISH_LIMIT: ${{ vars.IG_DAILY_PUBLISH_LIMIT }}
+      ACTIONS_MONTHLY_MINUTES_BUDGET: ${{ vars.ACTIONS_MONTHLY_MINUTES_BUDGET }}
+      STORAGE_MAX_BYTES: ${{ vars.STORAGE_MAX_BYTES }}
+      DB_MAX_BYTES: ${{ vars.DB_MAX_BYTES }}
+      RUN_DEADLINE_MINUTES: '16'
+      MODE: ${{ github.event_name == 'schedule' && 'run' || inputs.mode }}
+      FORMAT: ${{ github.event_name == 'schedule' && 'auto' || inputs.format }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            main.py
+            store.py
+            media.py
+            editorial.md
+            requirements.txt
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --disable-pip-version-check -q -r requirements.txt
+          if [ "$MEDIA_BACKEND" = "s3" ]; then python -m pip install -q 'boto3>=1.35,<2'; fi
+
+      - name: Ensure FFmpeg and fonts
+        run: |
+          missing=""
+          command -v ffmpeg >/dev/null || missing="$missing ffmpeg"
+          fc-list 2>/dev/null | grep -qi 'DejaVuSans' || missing="$missing fonts-dejavu-core"
+          if [ -n "$missing" ]; then sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $missing; fi
+
+      - name: Run
+        run: |
+          fmt=""; [ "$FORMAT" != "auto" ] && fmt="--format $FORMAT"
+          case "$MODE" in
+            run) python main.py run $fmt ;;
+            check-media) python main.py check $fmt --media ;;
+            *) python main.py check $fmt ;;
+          esac
+
+      - name: Keep drafts for review (3 days)
+        if: always() && env.MODE == 'run'
+        uses: actions/upload-artifact@v4
+        with:
+          name: beyond-known-${{ github.run_id }}
+          path: output/
+          retention-days: 3
+          if-no-files-found: ignore

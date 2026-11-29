@@ -1,0 +1,212 @@
+"""Offline tests for persistence, locking, idempotency, quotas, media cleanup and reconciliation."""
+import json, os, sqlite3, tempfile, time, unittest
+from pathlib import Path
+from unittest.mock import patch
+import main, store, media
+
+
+class FakeHost:
+    name = 'fake'
+    def __init__(self): self.uploaded, self.deleted = [], []
+    def upload(self, path, key): self.uploaded.append(key); return key, 'https://media.example/' + key
+    def delete(self, keys): self.deleted.extend(keys)
+
+
+class FakeIG:
+    """Minimal stand-in for graph.instagram.com."""
+    def __init__(self, container_state='FINISHED', publish_error=False):
+        self.calls, self.n, self.state, self.publish_error, self.published = [], 0, container_state, publish_error, []
+    def __call__(self, method, path, params):
+        self.calls.append((method, path))
+        if path.endswith('/content_publishing_limit'): return {'data': [{'quota_usage': 0, 'config': {'quota_total': 100}}]}
+        if path.endswith('/media_publish'):
+            if self.publish_error: raise RuntimeError('network dropped after request')
+            self.published.append(params['creation_id']); return {'id': '9000' + str(len(self.published))}
+        if path.endswith('/media'): self.n += 1; return {'id': f'c{self.n}'}
+        if method == 'GET' and 'status_code' in params.get('fields', ''): return {'status_code': self.state}
+        if path.endswith('/insights'): return {'data': [{'name': 'reach', 'values': [{'value': 42}]}]}
+        return {}
+
+
+PACKAGE = {'topic': 'Fixture topic', 'category': 'Science', 'brand_fit': 90, 'caption': 'Caption', 'hashtags': ['#Science'],
+           'evidence_ids': [0, 1], 'slides': [{'heading': 'Heading', 'body': 'Body text'}] * 5,
+           'sources': [{'url': 'https://a.example/x'}, {'url': 'https://b.example/y'}], 'review': {'approved': True}}
+
+BASE_ENV = {'GEMINI_API_KEY': 'k', 'GEMINI_MODEL': 'm', 'IG_USER_ID': '123', 'IG_ACCESS_TOKEN': 't', 'IG_API_VERSION': 'v1.0',
+            'DB_BACKEND': 'sqlite', 'GITHUB_ACTIONS': '', 'GITHUB_RUN_ID': '', 'SUPABASE_URL': '', 'SUPABASE_SECRET_KEY': '',
+            'ANALYTICS_DAYS': '7', 'IG_DAILY_PUBLISH_LIMIT': '1', 'MAX_ATTEMPTS_PER_DAY': '2'}
+
+
+class SQLiteStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory(); self.path = Path(self.dir.name) / 's.sqlite3'
+    def tearDown(self): self.dir.cleanup()
+
+    def test_legacy_database_is_migrated_in_place(self):
+        db = sqlite3.connect(self.path)
+        db.execute('CREATE TABLE jobs(day TEXT PRIMARY KEY,status TEXT,topic TEXT,container TEXT,media TEXT)')
+        db.execute("INSERT INTO jobs VALUES ('2026-01-01','published','Old topic','c1','m1')"); db.commit(); db.close()
+        st = store.SQLiteStore(self.path)
+        self.assertEqual(st.check_schema(), len(store.SQLITE_MIGRATIONS))
+        self.assertEqual(st.recent_topics(), ['Old topic'])
+        self.assertFalse(st.claim('2026-01-01', 'r', 60, 5)['claimed'])  # published days are final
+        st.close()
+        st = store.SQLiteStore(self.path); self.assertEqual(st.check_schema(), 2); st.close()  # idempotent
+
+    def test_claim_lock_and_retry_rules(self):
+        st = store.SQLiteStore(self.path)
+        self.assertTrue(st.claim('d', 'a', 60, 2)['claimed'])
+        self.assertFalse(st.claim('d', 'b', 60, 2)['claimed'])          # live lease blocks a second run
+        with self.assertRaises(RuntimeError): st.update_job('d', 'b', topic='x')  # non-owner cannot write
+        st.update_job('d', 'a', status='failed')
+        self.assertTrue(st.claim('d', 'b', 60, 2)['claimed'])           # failed -> one retry
+        st.update_job('d', 'b', status='failed')
+        self.assertFalse(st.claim('d', 'c', 60, 2)['claimed'])          # attempts exhausted
+        self.assertTrue(st.claim('e', 'a', -1, 2)['claimed'])           # expired lease...
+        self.assertTrue(st.claim('e', 'b', 60, 2)['claimed'])           # ...can be taken over
+        st.update_job('e', 'b', status='publishing')
+        self.assertFalse(st.claim('e', 'c', 60, 9)['claimed'])          # publishing is never re-claimed
+        st.close()
+
+    def test_quota_is_capped(self):
+        st = store.SQLiteStore(self.path)
+        self.assertTrue(st.consume_quota('p', 'x', 2, 3)); self.assertFalse(st.consume_quota('p', 'x', 2, 3))
+        self.assertTrue(st.consume_quota('p', 'x', 1, 3)); self.assertEqual(st.quota_used('p', 'x'), 3)
+        self.assertFalse(st.consume_quota('p', 'y', 5, 3)); st.close()
+
+    def test_refuses_sqlite_on_github_actions(self):
+        with patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'DB_BACKEND': 'auto', 'SUPABASE_URL': '', 'SUPABASE_SECRET_KEY': '', 'ALLOW_EPHEMERAL_SQLITE': ''}):
+            with self.assertRaises(RuntimeError): store.open_store(Path(self.dir.name))
+
+
+class FakeResponse:
+    def __init__(self, status=200, payload=None):
+        self.status_code, self._p = status, payload; self.ok = status < 400
+        self.content = b'' if payload is None else json.dumps(payload).encode(); self.text = self.content.decode()
+    def json(self): return self._p
+
+
+class FakeSession:
+    def __init__(self, responses): self.headers, self.requests, self.responses = {}, [], list(responses)
+    def request(self, method, url, **kw): self.requests.append((method, url, kw)); return self.responses.pop(0)
+    def close(self): pass
+
+
+class SupabaseStoreTests(unittest.TestCase):
+    def test_rejects_publishable_key_and_plain_http(self):
+        with self.assertRaises(ValueError): store.SupabaseStore('https://x.supabase.co', 'sb_publishable_abc', FakeSession([]))
+        with self.assertRaises(ValueError): store.SupabaseStore('http://x.supabase.co', 'sb_secret_abc', FakeSession([]))
+
+    def test_rpc_headers_and_lock_guard(self):
+        s = FakeSession([FakeResponse(200, {'claimed': True}), FakeResponse(200, [])])
+        st = store.SupabaseStore('https://x.supabase.co', 'sb_secret_abc', s)
+        self.assertTrue(st.claim('2026-01-01', 'r', 60, 2)['claimed'])
+        method, url, kw = s.requests[0]
+        self.assertEqual((method, url), ('POST', 'https://x.supabase.co/rest/v1/rpc/bk_claim_job'))
+        self.assertEqual(s.headers['apikey'], 'sb_secret_abc')
+        self.assertEqual(json.loads(kw['data'])['p_max_attempts'], 2)
+        with self.assertRaises(RuntimeError): st.update_job('2026-01-01', 'other', status='draft')  # 0 rows -> lock lost
+        self.assertEqual(s.requests[1][2]['params'], {'day': 'eq.2026-01-01', 'run_id': 'eq.other'})
+
+    def test_schema_version_enforced(self):
+        st = store.SupabaseStore('https://x.supabase.co', 'k', FakeSession([FakeResponse(200, [])]))
+        with self.assertRaises(RuntimeError): st.check_schema()
+
+    def test_http_errors_do_not_leak_key(self):
+        st = store.SupabaseStore('https://x.supabase.co', 'sb_secret_TOPSECRET', FakeSession([FakeResponse(401, {'message': 'bad'})]))
+        with self.assertRaises(RuntimeError) as e: st.quota_used('p', 'r')
+        self.assertNotIn('TOPSECRET', str(e.exception))
+
+
+class DailyRunTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory(); root = Path(self.dir.name)
+        self.env = patch.dict(os.environ, {**BASE_ENV, 'SQLITE_PATH': str(root / 's.sqlite3'), 'AUTO_PUBLISH': 'true', 'CONTENT_FORMAT': 'carousel'})
+        self.env.start()
+        self.host = FakeHost()
+        self.patches = [patch.object(main, 'OUT', root / 'out'), patch.object(main, 'collect_telegram', return_value=[]),
+                        patch.object(main, 'collect_rss', return_value=[]), patch.object(main, 'editorial', side_effect=lambda *a: json.loads(json.dumps(PACKAGE))),
+                        patch.object(main.media_host, 'open_media', return_value=self.host), patch.object(main.media_host, 'verify_public'),
+                        patch.object(main.media_host, 'backend_name', return_value='fake'), patch.object(main.time, 'sleep')]
+        for p in self.patches: p.start()
+    def tearDown(self):
+        for p in self.patches: p.stop()
+        self.env.stop(); self.dir.cleanup()
+    def job(self):
+        st = store.open_store(Path(self.dir.name)); j = st.get_job(main.now().date().isoformat()); st.close(); return j
+
+    def test_publishes_once_and_cleans_media(self):
+        ig = FakeIG()
+        with patch.object(main, 'ig', ig):
+            main.daily(); main.daily()  # second run the same day must be a no-op
+        self.assertEqual(len(ig.published), 1)
+        j = self.job(); self.assertEqual((j['status'], j['media']), ('published', '90001'))
+        self.assertEqual(sorted(self.host.deleted), sorted(self.host.uploaded))  # temporary media removed
+        st = store.open_store(Path(self.dir.name))
+        self.assertEqual(st.active_media(), []); self.assertEqual(st.quota_used('ig:' + j['day'], 'ig_publish'), 1)
+        self.assertEqual(st.db.execute('SELECT metrics FROM analytics').fetchone()[0], '{"reach": 42}')
+        self.assertGreater(st.db.execute('SELECT COUNT(*) FROM run_events').fetchone()[0], 0)
+        st.close()
+
+    def test_interrupted_publish_is_reconciled_not_reposted(self):
+        with patch.object(main, 'ig', FakeIG(publish_error=True)):
+            with self.assertRaises(RuntimeError): main.daily()
+        self.assertEqual(self.job()['status'], 'publishing')  # ambiguous: never marked failed
+        ig = FakeIG(container_state='PUBLISHED')            # Instagram actually published it
+        with patch.object(main, 'ig', ig): main.daily()
+        self.assertEqual(ig.published, []); self.assertEqual(self.job()['status'], 'published')
+
+    def test_unpublished_finished_container_is_published_by_reconcile(self):
+        with patch.object(main, 'ig', FakeIG(publish_error=True)):
+            with self.assertRaises(RuntimeError): main.daily()
+        with patch.dict(os.environ, {'IG_DAILY_PUBLISH_LIMIT': '2'}):
+            ig = FakeIG(container_state='FINISHED')
+            with patch.object(main, 'ig', ig): main.daily()
+        self.assertEqual(len(ig.published), 1); self.assertEqual(self.job()['status'], 'published')
+
+    def test_preflight_failure_does_not_claim_the_day(self):
+        with patch.dict(os.environ, {'GEMINI_API_KEY': ''}):
+            with self.assertRaises(RuntimeError): main.daily()
+        self.assertIsNone(self.job())
+
+    def test_failure_allows_one_retry_then_blocks(self):
+        with patch.object(main, 'editorial', side_effect=ValueError('Editorial skip')), patch.object(main, 'ig', FakeIG()):
+            for _ in range(2):
+                with self.assertRaises(ValueError): main.daily()
+            main.daily()  # attempts exhausted: skipped without raising
+        j = self.job(); self.assertEqual((j['status'], j['attempts']), ('failed', 2))
+
+    def test_gemini_quota_blocks_extra_requests(self):
+        st = store.open_store(Path(self.dir.name)); main.RUN['store'] = st
+        try:
+            with patch.dict(os.environ, {'GEMINI_DAILY_REQUEST_LIMIT': '1'}), patch.object(main.requests, 'post') as post:
+                post.return_value.ok = True
+                post.return_value.json.return_value = {'candidates': [{'content': {'parts': [{'text': '{"a": 1}'}]}}]}
+                self.assertEqual(main.ai('p', {}), {'a': 1})
+                with self.assertRaises(main.QuotaExceeded): main.ai('p', {})
+                self.assertEqual(post.call_count, 1)
+        finally: main.RUN['store'] = None; st.close()
+
+    def test_deadline_stops_container_wait(self):
+        main.RUN['deadline'] = time.monotonic() + 1
+        try:
+            with patch.object(main, 'ig', return_value={'status_code': 'IN_PROGRESS'}):
+                with self.assertRaises(TimeoutError): main.wait_container('c1')
+        finally: main.RUN['deadline'] = None
+
+
+class MediaTests(unittest.TestCase):
+    def test_cloudinary_signature(self):
+        c = media.CloudinaryMedia('cloud', 'key', 'secret')
+        signed = c._signed({'timestamp': 1, 'public_id': 'a/b'})
+        import hashlib
+        self.assertEqual(signed['signature'], hashlib.sha1(b'public_id=a/b&timestamp=1secret').hexdigest())
+
+    def test_backend_auto_selection(self):
+        with patch.dict(os.environ, {'MEDIA_BACKEND': 'auto', 'SUPABASE_URL': 'https://x.supabase.co', 'SUPABASE_SECRET_KEY': 's'}):
+            self.assertEqual(media.backend_name(), 'supabase')
+        with patch.dict(os.environ, {'MEDIA_BACKEND': 'auto', 'SUPABASE_URL': '', 'SUPABASE_SECRET_KEY': '', 'CLOUDINARY_CLOUD_NAME': '', 'S3_BUCKET': ''}):
+            self.assertEqual(media.backend_name(), 'none')
+
+
+if __name__ == '__main__': unittest.main()
