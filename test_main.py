@@ -1,0 +1,27 @@
+import unittest, tempfile
+from pathlib import Path
+from unittest.mock import patch
+import main
+class Tests(unittest.TestCase):
+    def test_channels(self):
+        with patch.dict('os.environ',{'PRIMARY_CHANNEL':'@scihubAI','TELEGRAM_CHANNELS':'@themindsetinmaking,@SciHubAI'}):
+            self.assertEqual(main.channels(),['scihubAI','themindsetinmaking'])
+    def test_telegram(self):
+        stamp=main.now().isoformat()
+        html=f'<div class="tgme_widget_message" data-post="scihubAI/10"><div class="tgme_widget_message_text">This is a fixture with enough text to count as a source.</div><time datetime="{stamp}"></time></div>'
+        self.assertEqual(main.telegram_html(html,'scihubAI')[0]['url'],'https://t.me/scihubAI/10')
+    def test_rss(self):
+        stamp=main.now().isoformat()
+        xml=f'<rss><channel><item><title>Fixture</title><link>https://example.org/a</link><pubDate>{stamp}</pubDate><description>A sufficiently long test excerpt that is not factual evidence.</description></item></channel></rss>'
+        self.assertEqual(len(main.rss_html(xml)),1)
+    def test_reject(self):
+        with self.assertRaises(ValueError): main.validate({'skip':True},[])
+        p={'topic':'Fixture','category':'Science','brand_fit':100,'caption':'Test','slides':[{'heading':'Heading','body':'Text'}]*5,'hashtags':['#Science'],'evidence_ids':[0,1]}
+        with self.assertRaises(ValueError): main.validate(p,[{'url':'https://example.org/a'},{'url':'https://www.example.org/b'}])
+        self.assertEqual(main.validate(p,[{'url':'https://example.org/a'},{'url':'https://example.net/b'}]),p)
+    def test_render(self):
+        p={'category':'SCIENCE','slides':[{'heading':'A test headline','body':'This is a test of the graphic renderer.'}]}
+        with tempfile.TemporaryDirectory() as d:
+            paths=main.render(p,Path(d),'carousel')
+            with main.Image.open(paths[0]) as im: self.assertEqual(im.size,(1080,1350))
+if __name__=='__main__': unittest.main()

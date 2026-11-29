@@ -1,0 +1,6 @@
+.env
+.venv/
+output/
+*.sqlite3*
+__pycache__/
+*.session*
