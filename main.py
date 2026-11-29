@@ -255,25 +255,32 @@ def ig_publish_allowed():
     except Exception as e: LOG.warning('Could not read content_publishing_limit (%s); relying on IG_DAILY_PUBLISH_LIMIT',e)
     return True
 
-def publish_container(st, day, cid):
-    """The only place media_publish is called. Each call is counted against the daily cap first."""
-    take_quota(st,'ig_publish',1,limit('IG_DAILY_PUBLISH_LIMIT',1),'ig:'+day)
+def reserve_publish(st, day):
+    """Charge the day's publish slot ONCE, before the job moves to 'publishing'. A reconciled
+    retry of the same container reuses that slot instead of charging again."""
     if not ig_publish_allowed(): raise QuotaExceeded('Instagram content_publishing_limit reached')
-    return ig('POST',env('IG_USER_ID')+'/media_publish',{'creation_id':cid})['id']
+    take_quota(st,'ig_publish',1,limit('IG_DAILY_PUBLISH_LIMIT',1),'ig:'+day)
+
+def publish_container(cid): return ig('POST',env('IG_USER_ID')+'/media_publish',{'creation_id':cid})['id']
 
 def reconcile(st):
     """Resolve jobs left in 'publishing' by an interrupted run, by asking Instagram what happened.
     Never republishes blindly: a container Instagram reports as PUBLISHED is only recorded."""
     for job in st.jobs_with_status('publishing'):
+        day=str(job['day'])
+        try: reconcile_job(st,job)
+        except Exception as e: LOG.error('Reconcile %s failed, will retry next run: %s',day,e)  # never blocks today
+
+def reconcile_job(st, job):
         day,cid=str(job['day']),job.get('container') or ''
-        if not cid: LOG.error('%s is publishing without a container id: verify on Instagram, then fix the row manually',day);continue
-        try: state=ig('GET',cid,{'fields':'status_code'}).get('status_code')
-        except Exception as e: LOG.warning('Reconcile %s: container lookup failed (%s)',day,e);continue
+        if not cid: LOG.error('%s is publishing without a container id: verify on Instagram, then fix the row manually',day);return
+        state=ig('GET',cid,{'fields':'status_code'}).get('status_code')
         if state=='PUBLISHED':
             st.transition(day,'publishing',status='published',lease_expires=None,error='reconciled: container already published')
             LOG.info('Reconciled %s as published',day)
         elif state=='FINISHED':
-            mid=publish_container(st,day,cid)
+            if not ig_publish_allowed(): LOG.warning('Reconcile %s deferred: Instagram publishing limit reached',day);return
+            mid=publish_container(cid)  # slot was reserved by the interrupted attempt
             st.transition(day,'publishing',status='published',media=mid,lease_expires=None)
             LOG.info('Reconciled %s: published pending container %s',day,mid)
         elif state in ('ERROR','EXPIRED'):
@@ -362,7 +369,6 @@ def daily(force_format=None):
         host=media_host.open_media() if enabled('AUTO_PUBLISH') else None
         if ig_configured():
             try: reconcile(st)
-            except QuotaExceeded: raise
             except Exception as e: LOG.error('Reconciliation failed: %s',e)
         if host:
             try: cleanup_media(st,host,older_than=state_store.utcnow()-dt.timedelta(hours=limit('MEDIA_RETENTION_HOURS',24)))
@@ -384,9 +390,10 @@ def daily(force_format=None):
                 if st.quota_used('ig:'+day,'ig_publish')>=limit('IG_DAILY_PUBLISH_LIMIT',1): raise QuotaExceeded('IG_DAILY_PUBLISH_LIMIT already used today')
                 cid=create_container(upload(st,host,day,paths),fmt,cap)
                 check_deadline('publishing')
+                reserve_publish(st,day)
                 # Persist the container BEFORE publishing: an interruption is then reconcilable, never re-posted.
                 st.update_job(day,run_id,status='publishing',container=cid)
-                mid=publish_container(st,day,cid)
+                mid=publish_container(cid)
                 st.update_job(day,run_id,status='published',media=mid,lease_expires=None);outcome='published';LOG.info('Published %s',mid)
                 try: cleanup_media(st,host,day=day)
                 except Exception as e: LOG.warning('Media cleanup deferred to next run: %s',e)

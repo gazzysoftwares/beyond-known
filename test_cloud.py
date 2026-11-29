@@ -159,10 +159,21 @@ class DailyRunTests(unittest.TestCase):
     def test_unpublished_finished_container_is_published_by_reconcile(self):
         with patch.object(main, 'ig', FakeIG(publish_error=True)):
             with self.assertRaises(RuntimeError): main.daily()
-        with patch.dict(os.environ, {'IG_DAILY_PUBLISH_LIMIT': '2'}):
-            ig = FakeIG(container_state='FINISHED')
-            with patch.object(main, 'ig', ig): main.daily()
+        ig = FakeIG(container_state='FINISHED')  # default IG_DAILY_PUBLISH_LIMIT=1: slot reused, not re-charged
+        with patch.object(main, 'ig', ig): main.daily()
         self.assertEqual(len(ig.published), 1); self.assertEqual(self.job()['status'], 'published')
+        st = store.open_store(Path(self.dir.name)); self.assertEqual(st.quota_used('ig:' + self.job()['day'], 'ig_publish'), 1); st.close()
+
+    def test_stuck_old_day_does_not_block_today(self):
+        st = store.open_store(Path(self.dir.name))
+        st.claim('2000-01-01', 'old', 60, 2); st.update_job('2000-01-01', 'old', status='publishing', container='c-old'); st.close()
+        ig = FakeIG(); real = ig.__call__
+        def flaky(method, path, params):
+            if path == 'c-old': raise RuntimeError('Instagram HTTP 500')
+            return real(method, path, params)
+        with patch.object(main, 'ig', flaky): main.daily()
+        self.assertEqual(self.job()['status'], 'published')
+        st = store.open_store(Path(self.dir.name)); self.assertEqual(st.get_job('2000-01-01')['status'], 'publishing'); st.close()
 
     def test_preflight_failure_does_not_claim_the_day(self):
         with patch.dict(os.environ, {'GEMINI_API_KEY': ''}):

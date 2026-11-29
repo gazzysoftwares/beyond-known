@@ -23,9 +23,9 @@ Local execution stays available: without Supabase settings the same code uses `s
 The project **`beyond-known`** (ref `wismycqubpaoaelammul`, region ap-south-1, Free plan) has already
 been created and migrated. To recreate it elsewhere:
 
-1. Create a free project at https://supabase.com/dashboard (no card is requested on the Free plan).
+1. Create a free project at https://supabase.com/dashboard (this project was created on the Free plan without adding billing).
 2. SQL Editor → paste and run every file in `supabase/migrations/` in order (or `supabase db push`
-   with the Supabase CLI). This creates the `bk_*` tables, the `bk_claim_job`, `bk_consume_quota`
+   with the Supabase CLI — the file names match the versions recorded in the live project). This creates the `bk_*` tables, the `bk_claim_job`, `bk_consume_quota`
    and `bk_db_size` functions, and the public `beyond-known-media` bucket (50 MB/file, JPEG/MP4 only).
 3. Project Settings → **API Keys** → copy a **secret key** (`sb_secret_…`); the legacy
    `service_role` key also works. Copy the project URL `https://<ref>.supabase.co`.
@@ -80,7 +80,7 @@ With the GitHub CLI (it prompts for the value, so it never appears in shell hist
 - `.github/workflows/ci.yml`: offline unit tests plus a demo carousel/reel render on every push. Needs no secrets.
 
 Speed: sparse checkout, a pip cache, no Playwright/browser download, and FFmpeg/DejaVu are
-installed only if the runner image lacks them. Expect 2–6 minutes per run. A shared 16-minute
+installed only if the runner image lacks them (FFmpeg is currently missing from `ubuntu-24.04` and takes ~20 s). The CI job takes ~1 minute; a full run's duration has not been measured yet. A shared 16-minute
 deadline bounds the Gemini calls and Instagram container waits, and the job has a hard
 `timeout-minutes: 20`. `concurrency` serialises runs.
 
