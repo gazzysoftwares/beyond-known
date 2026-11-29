@@ -24,11 +24,14 @@ def check_deadline(stage):
 def take_quota(st, resource, amount, cap, period):
     if not st.consume_quota(period, resource, amount, cap): raise QuotaExceeded(f'Free-tier guard: {resource} limit {cap} reached for {period}')
 
+# Defaults so a cloud run without .env still has sources (override with RSS_FEEDS / TELEGRAM_CHANNELS).
+DEFAULT_CHANNELS='@scihubAI,@themindsetinmaking'
+DEFAULT_FEEDS=','.join(['https://www.nasa.gov/news-release/feed/','https://www.technologyreview.com/topic/artificial-intelligence/feed/','https://www.esa.int/rssfeed/Our_Activities/Space_Science','https://www.sciencedaily.com/rss/top/science.xml','https://www.quantamagazine.org/feed/'])
 def env(name, default=''): return (os.getenv(name) or default).strip()  # empty == unset (GitHub passes unset vars as '')
 def enabled(name): return env(name).lower() in ('1','true','yes')
 def now(): return dt.datetime.now(ZoneInfo(env('TIMEZONE','Asia/Kolkata')))
 def channels():
-    raw = [env('PRIMARY_CHANNEL','@scihubAI'), *env('TELEGRAM_CHANNELS').split(',')]
+    raw = [env('PRIMARY_CHANNEL','@scihubAI'), *env('TELEGRAM_CHANNELS',DEFAULT_CHANNELS).split(',')]
     out = []
     for x in raw:
         x = x.strip().removeprefix('@')
@@ -88,7 +91,7 @@ def rss_html(xml):
 
 def collect_rss():
     result={}
-    for url in env('RSS_FEEDS').split(','):
+    for url in env('RSS_FEEDS',DEFAULT_FEEDS).split(','):
         if not url.strip(): continue
         try:
             for i in rss_html(get(url.strip())): result[i['url']]=i
