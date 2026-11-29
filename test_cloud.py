@@ -190,7 +190,7 @@ class DailyRunTests(unittest.TestCase):
     def test_gemini_quota_blocks_extra_requests(self):
         st = store.open_store(Path(self.dir.name)); main.RUN['store'] = st
         try:
-            with patch.dict(os.environ, {'GEMINI_DAILY_REQUEST_LIMIT': '1'}), patch.object(main.requests, 'post') as post:
+            with patch.dict(os.environ, {'AI_DAILY_REQUEST_LIMIT': '1'}), patch.object(main.requests, 'post') as post:
                 post.return_value.ok = True
                 post.return_value.json.return_value = {'candidates': [{'content': {'parts': [{'text': '{"a": 1}'}]}}]}
                 self.assertEqual(main.ai('p', {}), {'a': 1})
@@ -218,6 +218,37 @@ class MediaTests(unittest.TestCase):
             self.assertEqual(media.backend_name(), 'supabase')
         with patch.dict(os.environ, {'MEDIA_BACKEND': 'auto', 'SUPABASE_URL': '', 'SUPABASE_SECRET_KEY': '', 'CLOUDINARY_CLOUD_NAME': '', 'S3_BUCKET': ''}):
             self.assertEqual(media.backend_name(), 'none')
+
+
+class AIProviderTests(unittest.TestCase):
+    ENV = {'GEMINI_API_KEY': '', 'AI_PROVIDER': 'auto', 'GITHUB_TOKEN': 'ghs_test', 'GITHUB_MODELS_TOKEN': '', 'AI_MODEL': '', 'AI_BASE_URL': '', 'AI_API_KEY': ''}
+
+    def test_github_models_selected_without_any_key(self):
+        with patch.dict(os.environ, self.ENV):
+            self.assertEqual(main.ai_config()[:2], ('github', main.GITHUB_MODELS_URL))
+            self.assertEqual(main.ai_config()[3], 'openai/gpt-4.1-mini'); self.assertTrue(main.ai_ready())
+        with patch.dict(os.environ, {**self.ENV, 'GITHUB_TOKEN': ''}): self.assertFalse(main.ai_ready())
+
+    def test_github_models_request_and_fenced_json(self):
+        with patch.dict(os.environ, self.ENV), patch.object(main.requests, 'post') as post:
+            post.return_value.ok = True
+            post.return_value.json.return_value = {'choices': [{'message': {'content': '```json\n{"ok": true}\n```'}}]}
+            self.assertEqual(main.ai('p', {'x': 1}), {'ok': True})
+            url, kw = post.call_args[0][0], post.call_args[1]
+            self.assertEqual(url, main.GITHUB_MODELS_URL)
+            self.assertEqual(kw['headers']['Authorization'], 'Bearer ghs_test')
+            self.assertEqual(kw['json']['response_format'], {'type': 'json_object'})
+
+    def test_small_context_providers_get_compact_input(self):
+        evidence = [{'kind': 'evidence', 'url': f'https://s{i}.example/a', 'text': 'x' * 3000} for i in range(60)]
+        seen = {}
+        def fake_ai(prompt, data):
+            if 'evidence' in data and 'draft' not in data: seen.update(data); return {'skip': True}
+        with patch.dict(os.environ, self.ENV), patch.object(main, 'ai', side_effect=fake_ai):
+            with self.assertRaises(ValueError): main.editorial([], evidence, [])
+        self.assertEqual(len(seen['evidence']), 24); self.assertEqual(len(seen['evidence'][0]['text']), 450)
+        self.assertEqual(seen['evidence'][5]['id'], 5)
+        self.assertLess(len(json.dumps(seen)), 24000)  # well inside an ~8k-token input window
 
 
 if __name__ == '__main__': unittest.main()

@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'check = validate config/DB/quotas only; check-media = also upload+delete a probe; run = full daily run'
+        description: 'check = config/DB/quotas; check-media = + storage probe; check-ai = + one AI request; run = full daily run'
         type: choice
-        options: [check, check-media, run]
+        options: [check, check-media, check-ai, run]
         default: check
       format:
         description: 'Content format override'
@@ -20,6 +20,7 @@ on:
 
 permissions:
   contents: read
+  models: read   # lets the built-in GITHUB_TOKEN call GitHub Models (free, no key, no billing)
 
 # Serialise runs: a manual dispatch never overlaps the scheduled one (the DB lease is the second line of defence).
 concurrency:
@@ -34,6 +35,8 @@ jobs:
       # Secrets (Settings -> Secrets and variables -> Actions -> Secrets)
       SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GITHUB_TOKEN: ${{ github.token }}
+      AI_API_KEY: ${{ secrets.AI_API_KEY }}
       IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
       CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
       S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
@@ -44,6 +47,9 @@ jobs:
       DB_BACKEND: supabase
       MEDIA_BACKEND: ${{ vars.MEDIA_BACKEND }}
       GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+      AI_PROVIDER: ${{ vars.AI_PROVIDER }}
+      AI_MODEL: ${{ vars.AI_MODEL }}
+      AI_BASE_URL: ${{ vars.AI_BASE_URL }}
       AUTO_PUBLISH: ${{ vars.AUTO_PUBLISH }}
       CONTENT_FORMAT: ${{ vars.CONTENT_FORMAT }}
       TIMEZONE: ${{ vars.TIMEZONE }}
@@ -59,7 +65,7 @@ jobs:
       S3_BUCKET: ${{ vars.S3_BUCKET }}
       S3_PUBLIC_BASE_URL: ${{ vars.S3_PUBLIC_BASE_URL }}
       # Free-tier guards (see DEPLOYMENT.md)
-      GEMINI_DAILY_REQUEST_LIMIT: ${{ vars.GEMINI_DAILY_REQUEST_LIMIT }}
+      AI_DAILY_REQUEST_LIMIT: ${{ vars.AI_DAILY_REQUEST_LIMIT }}
       IG_DAILY_PUBLISH_LIMIT: ${{ vars.IG_DAILY_PUBLISH_LIMIT }}
       ACTIONS_MONTHLY_MINUTES_BUDGET: ${{ vars.ACTIONS_MONTHLY_MINUTES_BUDGET }}
       STORAGE_MAX_BYTES: ${{ vars.STORAGE_MAX_BYTES }}
@@ -102,6 +108,7 @@ jobs:
           case "$MODE" in
             run) python main.py run $fmt ;;
             check-media) python main.py check $fmt --media ;;
+            check-ai) python main.py check $fmt --ai ;;
             *) python main.py check $fmt ;;
           esac
 
