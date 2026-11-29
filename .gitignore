@@ -4,3 +4,4 @@ output/
 *.sqlite3*
 __pycache__/
 *.session*
+supabase/.temp/
