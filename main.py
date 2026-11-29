@@ -113,16 +113,18 @@ def ai_provider():
     providers=ai_providers();return providers[0] if providers else 'none'
 
 _GEMINI_MODEL={}
-def gemini_model(key):
-    """GEMINI_MODEL if set, otherwise the newest stable Flash text model this key can use."""
-    if env('GEMINI_MODEL'): return env('GEMINI_MODEL')
+def gemini_models(key):
+    """GEMINI_MODEL if set, otherwise every stable-first Flash text model this key can use, best first."""
+    if env('GEMINI_MODEL'): return [env('GEMINI_MODEL')]
     if key not in _GEMINI_MODEL:
         r=requests.get(GEMINI_API+'/models',params={'pageSize':1000},headers={'x-goog-api-key':key},timeout=20)
         if not r.ok: raise AIHTTPError(f'Gemini model list HTTP {r.status_code}; check GEMINI_API_KEY')
-        _GEMINI_MODEL[key]=pick_gemini_model(r.json().get('models',[]))
+        _GEMINI_MODEL[key]=rank_gemini_models(r.json().get('models',[]))
     return _GEMINI_MODEL[key]
 
-def pick_gemini_model(models):
+def gemini_model(key): return gemini_models(key)[0]
+
+def rank_gemini_models(models):
     skip=('image','tts','audio','live','embed','thinking','exp','robotics','computer','learnlm','gemma')
     def score(name):
         v=re.search(r'gemini-(\d+(?:\.\d+)?)',name)
@@ -130,7 +132,9 @@ def pick_gemini_model(models):
     names=[m['name'].removeprefix('models/') for m in models if 'generateContent' in m.get('supportedGenerationMethods',[])]
     flash=[n for n in names if 'flash' in n and not any(s in n for s in skip)]
     if not flash: raise AIHTTPError('No Gemini Flash text model is available to this key; set GEMINI_MODEL')
-    return max(flash,key=score)
+    return sorted(set(flash),key=score,reverse=True)
+
+def pick_gemini_model(models): return rank_gemini_models(models)[0]
 
 def ai_config(p=None):
     p=p or ai_provider()
@@ -160,7 +164,7 @@ def ai(prompt, data):
 
 def ai_call(provider, prompt, data):
     _,url,key,model=ai_config(provider)
-    if provider=='gemini': model=gemini_model(key)
+    if provider=='gemini': model=gemini_model(key)  # validated below; ranked fallbacks are tried in the call
     if not re.fullmatch(r'[\w./:-]+',model): raise ValueError('Invalid AI model')
     # Free-tier guard. Gemini quotas reset at midnight Pacific time; others are counted per UTC day.
     period=f'ai:{provider}:'+(pacific_day() if provider=='gemini' else dt.datetime.now(dt.timezone.utc).date().isoformat())
@@ -168,11 +172,23 @@ def ai_call(provider, prompt, data):
     check_deadline('AI request')
     system=(ROOT/'editorial.md').read_text(encoding='utf-8')+'\n'+prompt;user=json.dumps(data,ensure_ascii=False);timeout=max(10,min(120,time_left()))
     if provider=='gemini':
-        r=requests.post(f'{GEMINI_API}/models/{model}:generateContent',headers={'x-goog-api-key':key},json={
-            'systemInstruction':{'parts':[{'text':system}]},'contents':[{'parts':[{'text':user}]}],
-            'generationConfig':{'responseMimeType':'application/json','temperature':0.2}},timeout=timeout)
-        if not r.ok: raise AIHTTPError(f'Gemini HTTP {r.status_code} for {model}: {r.text[:200]}')
-        return parse_json(''.join(p.get('text','') for p in r.json()['candidates'][0]['content']['parts']))
+        # Free models are often briefly overloaded (503) or rate-limited (429): retry with backoff,
+        # then try the next-best Flash model before giving up on Gemini.
+        body={'systemInstruction':{'parts':[{'text':system}]},'contents':[{'parts':[{'text':user}]}],
+              'generationConfig':{'responseMimeType':'application/json','temperature':0.2}}
+        last=''
+        for name in gemini_models(key)[:limit('GEMINI_MAX_MODELS',3)]:
+            for attempt in range(limit('GEMINI_RETRIES',2)+1):
+                check_deadline('AI request')
+                r=requests.post(f'{GEMINI_API}/models/{name}:generateContent',headers={'x-goog-api-key':key},json=body,timeout=max(10,min(120,time_left())))
+                if r.ok:
+                    RUN['ai_model']=name
+                    return parse_json(''.join(p.get('text','') for p in r.json()['candidates'][0]['content']['parts']))
+                last=f'Gemini HTTP {r.status_code} for {name}: {r.text[:160]}'
+                if r.status_code not in (500,503) : break      # 429/404/400: move on to the next model
+                time.sleep(min(4*(attempt+1)**2,max(0,time_left()-30)))
+            LOG.warning('%s',last)
+        raise AIHTTPError(last or 'Gemini: no model available')
     r=requests.post(url,headers={'Authorization':'Bearer '+key,'Content-Type':'application/json','Accept':'application/json'},json={
         'model':model,'temperature':0.2,'response_format':{'type':'json_object'},
         'messages':[{'role':'system','content':system+'\nRespond with a single JSON object only.'},{'role':'user','content':user}]},timeout=timeout)
@@ -525,7 +541,7 @@ def check(fmt, media_roundtrip=False, ai_ping=False):
             try: reply=ai('Connectivity test. Return JSON {"ok": true}.',{'ping':1})
             finally: RUN['store']=None
             report['ai_ping']='ok' if reply.get('ok') is True else f'unexpected reply: {str(reply)[:80]}'
-            if report['ai']['provider']=='gemini': report['ai']['model']=gemini_model(env('GEMINI_API_KEY'))
+            if RUN.get('ai_model'): report['ai']['model']=RUN.pop('ai_model')
         if ig_configured(): report['instagram_user']=ig('GET',env('IG_USER_ID'),{'fields':'username'}).get('username')
     finally: st.close()
     print(json.dumps(report,indent=2,default=str))

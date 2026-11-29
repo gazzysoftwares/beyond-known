@@ -246,6 +246,18 @@ class AIProviderTests(unittest.TestCase):
         with patch.dict(os.environ, {**self.ENV, 'GEMINI_API_KEY': 'k2', 'GEMINI_MODEL': 'gemini-custom'}):
             self.assertEqual(main.gemini_model('k2'), 'gemini-custom')
 
+    def test_gemini_retries_busy_model_then_falls_back_to_next(self):
+        models = [{'name': 'models/' + n, 'supportedGenerationMethods': ['generateContent']} for n in ['gemini-3.8-flash', 'gemini-3.5-flash']]
+        busy = unittest.mock.Mock(ok=False, status_code=503, text='high demand')
+        good = unittest.mock.Mock(ok=True); good.json.return_value = {'candidates': [{'content': {'parts': [{'text': '{"ok": true}'}]}}]}
+        with patch.dict(os.environ, {**self.ENV, 'GEMINI_API_KEY': 'k'}), patch.object(main.requests, 'get') as get, \
+             patch.object(main.requests, 'post', side_effect=[busy, busy, busy, good]) as post, patch.object(main.time, 'sleep'):
+            get.return_value.ok = True; get.return_value.json.return_value = {'models': models}
+            self.assertEqual(main.ai('p', {}), {'ok': True})
+            urls = [c[0][0] for c in post.call_args_list]
+            self.assertEqual(sum('gemini-3.8-flash' in u for u in urls), 3)  # 1 try + 2 retries
+            self.assertIn('gemini-3.5-flash', urls[-1]); self.assertEqual(main.RUN.pop('ai_model'), 'gemini-3.5-flash')
+
     def test_openai_compatible_request_and_fenced_json(self):
         with patch.dict(os.environ, {**self.ENV, **self.OPENAI}), patch.object(main.requests, 'post') as post:
             post.return_value.ok = True
