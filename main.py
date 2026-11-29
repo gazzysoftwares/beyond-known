@@ -95,29 +95,46 @@ def collect_rss():
         except requests.RequestException as e: LOG.warning('RSS unavailable: %s (%s)',urlparse(url).hostname,type(e).__name__)
     return list(result.values())[:55]
 
-GITHUB_MODELS_URL='https://models.github.ai/inference/chat/completions'
+GEMINI_API='https://generativelanguage.googleapis.com/v1beta'
 def ai_providers():
-    """Providers to try, in order. gemini (Google AI Studio key + model); github (GitHub Models: free
-    with any GitHub account, and inside Actions the built-in GITHUB_TOKEN works with no key or
-    billing); openai (any OpenAI-compatible API). With AI_PROVIDER=auto, a failing provider (quota,
-    billing or HTTP error) falls back to the next configured one."""
+    """Providers to try, in order: gemini (Google AI Studio free tier: key only, no billing; the model
+    is discovered when GEMINI_MODEL is unset) then openai (any OpenAI-compatible API with a free tier,
+    e.g. Groq or OpenRouter). With AI_PROVIDER=auto a failing provider falls back to the next one."""
     p=env('AI_PROVIDER','auto').lower()
     if p!='auto':
-        if p not in ('gemini','github','openai'): raise ValueError('AI_PROVIDER must be auto, gemini, github or openai')
+        if p not in ('gemini','openai'): raise ValueError('AI_PROVIDER must be auto, gemini or openai')
         return [p]
     out=[]
-    if env('GEMINI_API_KEY') and env('GEMINI_MODEL'): out.append('gemini')
-    if env('GITHUB_MODELS_TOKEN') or env('GITHUB_TOKEN'): out.append('github')
+    if env('GEMINI_API_KEY'): out.append('gemini')
     if env('AI_BASE_URL') and env('AI_API_KEY') and env('AI_MODEL'): out.append('openai')
     return out
 
 def ai_provider():
     providers=ai_providers();return providers[0] if providers else 'none'
 
+_GEMINI_MODEL={}
+def gemini_model(key):
+    """GEMINI_MODEL if set, otherwise the newest stable Flash text model this key can use."""
+    if env('GEMINI_MODEL'): return env('GEMINI_MODEL')
+    if key not in _GEMINI_MODEL:
+        r=requests.get(GEMINI_API+'/models',params={'pageSize':1000},headers={'x-goog-api-key':key},timeout=20)
+        if not r.ok: raise AIHTTPError(f'Gemini model list HTTP {r.status_code}; check GEMINI_API_KEY')
+        _GEMINI_MODEL[key]=pick_gemini_model(r.json().get('models',[]))
+    return _GEMINI_MODEL[key]
+
+def pick_gemini_model(models):
+    skip=('image','tts','audio','live','embed','thinking','exp','robotics','computer','learnlm','gemma')
+    def score(name):
+        v=re.search(r'gemini-(\d+(?:\.\d+)?)',name)
+        return (0 if 'preview' in name else 1, float(v.group(1)) if v else 0, 0 if 'lite' in name else 1)
+    names=[m['name'].removeprefix('models/') for m in models if 'generateContent' in m.get('supportedGenerationMethods',[])]
+    flash=[n for n in names if 'flash' in n and not any(s in n for s in skip)]
+    if not flash: raise AIHTTPError('No Gemini Flash text model is available to this key; set GEMINI_MODEL')
+    return max(flash,key=score)
+
 def ai_config(p=None):
     p=p or ai_provider()
-    if p=='gemini': return p,'',env('GEMINI_API_KEY'),env('GEMINI_MODEL')
-    if p=='github': return p,GITHUB_MODELS_URL,env('GITHUB_MODELS_TOKEN') or env('GITHUB_TOKEN'),env('AI_MODEL','openai/gpt-4.1-mini')
+    if p=='gemini': return p,'',env('GEMINI_API_KEY'),env('GEMINI_MODEL','auto')
     if p=='openai': return p,env('AI_BASE_URL').rstrip('/')+'/chat/completions',env('AI_API_KEY'),env('AI_MODEL')
     return p,'','',''
 
@@ -133,7 +150,7 @@ class AIHTTPError(RuntimeError): pass
 
 def ai(prompt, data):
     providers=[p for p in ai_providers() if all(ai_config(p)[2:])]
-    if not providers: raise RuntimeError('Configure an AI provider: GEMINI_API_KEY+GEMINI_MODEL, GitHub Models (GITHUB_TOKEN) or AI_BASE_URL+AI_API_KEY+AI_MODEL')
+    if not providers: raise RuntimeError('Configure an AI provider: GEMINI_API_KEY (free tier) or AI_BASE_URL+AI_API_KEY+AI_MODEL')
     errors=[]
     for provider in providers:
         try: return ai_call(provider,prompt,data)
@@ -143,6 +160,7 @@ def ai(prompt, data):
 
 def ai_call(provider, prompt, data):
     _,url,key,model=ai_config(provider)
+    if provider=='gemini': model=gemini_model(key)
     if not re.fullmatch(r'[\w./:-]+',model): raise ValueError('Invalid AI model')
     # Free-tier guard. Gemini quotas reset at midnight Pacific time; others are counted per UTC day.
     period=f'ai:{provider}:'+(pacific_day() if provider=='gemini' else dt.datetime.now(dt.timezone.utc).date().isoformat())
@@ -150,10 +168,10 @@ def ai_call(provider, prompt, data):
     check_deadline('AI request')
     system=(ROOT/'editorial.md').read_text(encoding='utf-8')+'\n'+prompt;user=json.dumps(data,ensure_ascii=False);timeout=max(10,min(120,time_left()))
     if provider=='gemini':
-        r=requests.post(f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',headers={'x-goog-api-key':key},json={
+        r=requests.post(f'{GEMINI_API}/models/{model}:generateContent',headers={'x-goog-api-key':key},json={
             'systemInstruction':{'parts':[{'text':system}]},'contents':[{'parts':[{'text':user}]}],
             'generationConfig':{'responseMimeType':'application/json','temperature':0.2}},timeout=timeout)
-        if not r.ok: raise AIHTTPError(f'Gemini HTTP {r.status_code}; check model, quota and credentials')
+        if not r.ok: raise AIHTTPError(f'Gemini HTTP {r.status_code} for {model}: {r.text[:200]}')
         return parse_json(''.join(p.get('text','') for p in r.json()['candidates'][0]['content']['parts']))
     r=requests.post(url,headers={'Authorization':'Bearer '+key,'Content-Type':'application/json','Accept':'application/json'},json={
         'model':model,'temperature':0.2,'response_format':{'type':'json_object'},
@@ -162,7 +180,7 @@ def ai_call(provider, prompt, data):
     return parse_json(r.json()['choices'][0]['message']['content'])
 
 def compact(items, count, chars):
-    """Smaller models / free tiers have small context windows (GitHub Models free: ~8k input tokens)."""
+    """Smaller models / free tiers have small context windows (many free OpenAI-compatible tiers allow only a few thousand input tokens)."""
     return [dict(i,text=i['text'][:chars]) for i in items[:count]]
 
 def domain(url):
@@ -386,7 +404,7 @@ def resolve_format(force_format=None):
 def preflight(fmt, need_ai=True):
     """Configuration problems are caught BEFORE the day is claimed, so they never burn an attempt."""
     problems=[]
-    if need_ai and not ai_ready(): problems.append('No AI provider: set GEMINI_API_KEY+GEMINI_MODEL, or use GitHub Models (GITHUB_TOKEN), or AI_BASE_URL+AI_API_KEY+AI_MODEL')
+    if need_ai and not ai_ready(): problems.append('No AI provider: set GEMINI_API_KEY (free tier) or AI_BASE_URL+AI_API_KEY+AI_MODEL')
     if fmt=='reel' and not shutil.which('ffmpeg'): problems.append('FFmpeg is required for reels')
     for role in ('headline','body','mono'):
         try: font(20,role)
@@ -507,6 +525,7 @@ def check(fmt, media_roundtrip=False, ai_ping=False):
             try: reply=ai('Connectivity test. Return JSON {"ok": true}.',{'ping':1})
             finally: RUN['store']=None
             report['ai_ping']='ok' if reply.get('ok') is True else f'unexpected reply: {str(reply)[:80]}'
+            if report['ai']['provider']=='gemini': report['ai']['model']=gemini_model(env('GEMINI_API_KEY'))
         if ig_configured(): report['instagram_user']=ig('GET',env('IG_USER_ID'),{'fields':'username'}).get('username')
     finally: st.close()
     print(json.dumps(report,indent=2,default=str))

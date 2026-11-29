@@ -221,44 +221,59 @@ class MediaTests(unittest.TestCase):
 
 
 class AIProviderTests(unittest.TestCase):
-    ENV = {'GEMINI_API_KEY': '', 'AI_PROVIDER': 'auto', 'GITHUB_TOKEN': 'ghs_test', 'GITHUB_MODELS_TOKEN': '', 'AI_MODEL': '', 'AI_BASE_URL': '', 'AI_API_KEY': ''}
+    ENV = {'GEMINI_API_KEY': '', 'GEMINI_MODEL': '', 'AI_PROVIDER': 'auto', 'AI_MODEL': '', 'AI_BASE_URL': '', 'AI_API_KEY': ''}
+    OPENAI = {'AI_BASE_URL': 'https://api.groq.example/openai/v1', 'AI_API_KEY': 'gk', 'AI_MODEL': 'llama-x'}
 
-    def test_github_models_selected_without_any_key(self):
-        with patch.dict(os.environ, self.ENV):
-            self.assertEqual(main.ai_config()[:2], ('github', main.GITHUB_MODELS_URL))
-            self.assertEqual(main.ai_config()[3], 'openai/gpt-4.1-mini'); self.assertTrue(main.ai_ready())
-        with patch.dict(os.environ, {**self.ENV, 'GITHUB_TOKEN': ''}): self.assertFalse(main.ai_ready())
+    def setUp(self): main._GEMINI_MODEL.clear()
 
-    def test_github_models_request_and_fenced_json(self):
-        with patch.dict(os.environ, self.ENV), patch.object(main.requests, 'post') as post:
+    def test_gemini_key_alone_is_enough(self):
+        with patch.dict(os.environ, {**self.ENV, 'GEMINI_API_KEY': 'k'}):
+            self.assertEqual(main.ai_providers(), ['gemini']); self.assertTrue(main.ai_ready())
+        with patch.dict(os.environ, self.ENV): self.assertFalse(main.ai_ready())
+
+    def test_gemini_model_discovery_prefers_newest_stable_flash(self):
+        models = [{'name': 'models/' + n, 'supportedGenerationMethods': ['generateContent']} for n in
+                  ['gemini-2.0-flash', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.0-flash-preview',
+                   'gemini-2.5-flash-image', 'gemini-2.5-pro', 'gemini-2.5-flash-preview-tts']]
+        models.append({'name': 'models/text-embedding-004', 'supportedGenerationMethods': ['embedContent']})
+        self.assertEqual(main.pick_gemini_model(models), 'gemini-2.5-flash')
+        with patch.dict(os.environ, {**self.ENV, 'GEMINI_API_KEY': 'k'}), patch.object(main.requests, 'get') as get, patch.object(main.requests, 'post') as post:
+            get.return_value.ok = True; get.return_value.json.return_value = {'models': models}
+            post.return_value.ok = True
+            post.return_value.json.return_value = {'candidates': [{'content': {'parts': [{'text': '{"ok": true}'}]}}]}
+            self.assertEqual(main.ai('p', {}), {'ok': True})
+            self.assertIn('/models/gemini-2.5-flash:generateContent', post.call_args[0][0])
+        with patch.dict(os.environ, {**self.ENV, 'GEMINI_API_KEY': 'k2', 'GEMINI_MODEL': 'gemini-custom'}):
+            self.assertEqual(main.gemini_model('k2'), 'gemini-custom')
+
+    def test_openai_compatible_request_and_fenced_json(self):
+        with patch.dict(os.environ, {**self.ENV, **self.OPENAI}), patch.object(main.requests, 'post') as post:
             post.return_value.ok = True
             post.return_value.json.return_value = {'choices': [{'message': {'content': '```json\n{"ok": true}\n```'}}]}
             self.assertEqual(main.ai('p', {'x': 1}), {'ok': True})
             url, kw = post.call_args[0][0], post.call_args[1]
-            self.assertEqual(url, main.GITHUB_MODELS_URL)
-            self.assertEqual(kw['headers']['Authorization'], 'Bearer ghs_test')
+            self.assertEqual(url, 'https://api.groq.example/openai/v1/chat/completions')
+            self.assertEqual(kw['headers']['Authorization'], 'Bearer gk')
             self.assertEqual(kw['json']['response_format'], {'type': 'json_object'})
 
-    def test_gemini_without_model_is_skipped_and_failures_fall_back(self):
-        with patch.dict(os.environ, {**self.ENV, 'GEMINI_API_KEY': 'k', 'GEMINI_MODEL': ''}):
-            self.assertEqual(main.ai_providers(), ['github'])
-        with patch.dict(os.environ, {**self.ENV, 'GEMINI_API_KEY': 'k', 'GEMINI_MODEL': 'gemini-x'}), patch.object(main.requests, 'post') as post:
+    def test_gemini_failure_falls_back_to_next_provider(self):
+        with patch.dict(os.environ, {**self.ENV, **self.OPENAI, 'GEMINI_API_KEY': 'k', 'GEMINI_MODEL': 'gemini-x'}), patch.object(main.requests, 'post') as post:
             bad = unittest.mock.Mock(ok=False, status_code=429, text='quota')
             good = unittest.mock.Mock(ok=True); good.json.return_value = {'choices': [{'message': {'content': '{"ok": true}'}}]}
             post.side_effect = [bad, good]
             self.assertEqual(main.ai('p', {}), {'ok': True})
-            self.assertEqual(post.call_args_list[1][0][0], main.GITHUB_MODELS_URL)
+            self.assertEqual(post.call_args_list[1][0][0], 'https://api.groq.example/openai/v1/chat/completions')
 
     def test_small_context_providers_get_compact_input(self):
         evidence = [{'kind': 'evidence', 'url': f'https://s{i}.example/a', 'text': 'x' * 3000} for i in range(60)]
         seen = {}
         def fake_ai(prompt, data):
             if 'evidence' in data and 'draft' not in data: seen.update(data); return {'skip': True}
-        with patch.dict(os.environ, self.ENV), patch.object(main, 'ai', side_effect=fake_ai):
+        with patch.dict(os.environ, {**self.ENV, **self.OPENAI}), patch.object(main, 'ai', side_effect=fake_ai):
             with self.assertRaises(ValueError): main.editorial([], evidence, [])
         self.assertEqual(len(seen['evidence']), 24); self.assertEqual(len(seen['evidence'][0]['text']), 450)
         self.assertEqual(seen['evidence'][5]['id'], 5)
-        self.assertLess(len(json.dumps(seen)), 24000)  # well inside an ~8k-token input window
+        self.assertLess(len(json.dumps(seen)), 24000)  # fits small free-tier context windows
 
 
 if __name__ == '__main__': unittest.main()

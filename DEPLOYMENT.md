@@ -55,7 +55,7 @@ Repository → Settings → Secrets and variables → Actions.
 | Secrets (encrypted) | Purpose |
 |---|---|
 | `SUPABASE_SECRET_KEY` | **required** – database + storage |
-| `GEMINI_API_KEY` | optional – only if you prefer Gemini over GitHub Models |
+| `GEMINI_API_KEY` | **required for `run`** – free tier, no billing: https://aistudio.google.com/apikey (already set) |
 | `AI_API_KEY` | optional – for an OpenAI-compatible provider (`AI_BASE_URL`) |
 | `IG_ACCESS_TOKEN` | only when `AUTO_PUBLISH=true` |
 | `CLOUDINARY_API_SECRET` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | only for those media backends |
@@ -63,9 +63,8 @@ Repository → Settings → Secrets and variables → Actions.
 | Variables (plain text) | Example |
 |---|---|
 | `SUPABASE_URL` | `https://zojfhctgxhfeogpnzihk.supabase.co` (already set) |
-| `AI_PROVIDER` | `auto` (default) → GitHub Models inside Actions when no Gemini key is set |
-| `AI_MODEL` | GitHub Models id, default `openai/gpt-4.1-mini` |
-| `GEMINI_MODEL` | only with `GEMINI_API_KEY` |
+| `GEMINI_MODEL` | optional – empty = auto-select the newest stable Flash model the key can use |
+| `AI_PROVIDER`, `AI_BASE_URL`, `AI_MODEL` | optional OpenAI-compatible fallback (e.g. Groq or OpenRouter free tiers; key in the `AI_API_KEY` secret) |
 | `AUTO_PUBLISH` | `false` until you have reviewed several drafts |
 | `IG_USER_ID`, `IG_API_VERSION` | from your Meta app |
 | `CONTENT_FORMAT`, `TIMEZONE`, `PRIMARY_CHANNEL`, `TELEGRAM_CHANNELS`, `RSS_FEEDS`, `MIN_BRAND_FIT` | optional overrides |
@@ -93,8 +92,7 @@ First deployment:
 
 1. `SUPABASE_SECRET_KEY` is already set: Actions → **Daily post** → Run workflow → `check-media`.
 2. Run `mode: check-ai` to confirm the AI provider answers, then `mode: run` (AUTO_PUBLISH stays
-   false) and download the draft artifact. With no Gemini key the job uses **GitHub Models** through
-   the built-in `GITHUB_TOKEN` (`permissions: models: read`), so no extra account, key or billing is needed.
+   false) and download the draft artifact. A Gemini free-tier key is enough; no billing account is needed.
 3. When drafts look right, add the Instagram settings and set `AUTO_PUBLISH=true`.
 
 ## 4. Idempotency, locking and recovery
@@ -130,8 +128,7 @@ When a guard trips, the run stops with `QuotaExceeded` and resumes automatically
 |---|---|---|
 | GitHub Actions | GitHub Free: **$12/month of included compute** (≈2,000 Linux 2-core minutes at $0.006/min). 500 MB artifacts, 10 GB cache. | Without a payment method, usage is **blocked, not billed**, once the allowance is spent. Public repos are free. The 60-day inactivity auto-disable of scheduled workflows is documented for **public** repositories; for private ones it is unconfirmed. Schedules can be delayed or dropped at busy times. [docs](https://docs.github.com/en/billing/concepts/product-billing/github-actions), [schedule](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule) |
 | Supabase | 500 MB database per project, 1 GB file storage, 5 GB egress, 50 MB max upload, 2 active free projects | Free projects **pause after 1 week of inactivity**; the daily run keeps it active. Over quota → restrictions, not charges. Quotas other than DB size are per organization. The gazzysoftwares organization now has 2 active free projects (its default project + beyond-known), which is the Free-plan cap. Commercial use: not confirmed from the terms. [pricing](https://supabase.com/pricing), [billing](https://supabase.com/docs/guides/platform/billing-on-supabase) |
-| GitHub Models | Free, rate-limited access for every GitHub account; limits vary by model and are not published as fixed numbers (the free tier also caps input at roughly 8k tokens, so the app sends a compact input) | Used by default in Actions via `GITHUB_TOKEN`. Exceeding the free limits fails the request; it does not bill unless paid usage is explicitly opted into. [docs](https://docs.github.com/en/github-models/use-github-models/prototyping-with-ai-models), [billing](https://docs.github.com/en/billing/concepts/product-billing/github-models) |
-| Gemini API | Per-model limits are shown only in AI Studio (https://aistudio.google.com/rate-limit) and reset at midnight Pacific | Free-tier content **is used to improve Google products**: don't send confidential data. The terms target business/professional use. **Only paid services may be used when serving users in the EEA, Switzerland or the UK.** [terms](https://aistudio.google.com/docs/terms), [pricing](https://aistudio.google.com/docs/pricing) |
+| Gemini API | Free tier needs only an AI Studio key, no billing account. Per-model limits are shown only in AI Studio (https://aistudio.google.com/rate-limit) and reset at midnight Pacific | Free-tier content **is used to improve Google products**: don't send confidential data. The terms target business/professional use. **Only paid services may be used when serving users in the EEA, Switzerland or the UK.** [terms](https://aistudio.google.com/docs/terms), [pricing](https://aistudio.google.com/docs/pricing) |
 | Cloudinary (alternative) | 25 credits/month, images ≤10 MB, videos ≤100 MB, no card | Commercial use: not confirmed. [pricing](https://cloudinary.com/pricing) |
 | Instagram API | 100 API-published posts per rolling 24 h (the carousel section of the same page says 50) | `content_publishing_limit` is checked before every publish. [docs](https://developers.facebook.com/docs/instagram-platform/content-publishing/) |
 | Vercel Hobby / Netlify Free | Optional dashboard hosting only | Vercel Hobby has historically been limited to personal, non-commercial use; the current Hobby page did not state this, so treat it as unconfirmed and check before commercial use. Netlify Free: 300 credits; commercial use and overage behaviour not confirmed. |
@@ -158,3 +155,6 @@ py -m venv .venv
 
 Prefer Windows Task Scheduler or cron running `main.py run` once a day. The `daemon` command remains
 as a local-only option and refuses to start on GitHub Actions.
+
+> GitHub Models was evaluated as a key-free option on 2026-11-29, but `models.github.ai` returned only
+> a placeholder `OK` for every request (including from GitHub-hosted runners), so it is not used.

@@ -20,7 +20,6 @@ on:
 
 permissions:
   contents: read
-  models: read   # lets the built-in GITHUB_TOKEN call GitHub Models (free, no key, no billing)
 
 # Serialise runs: a manual dispatch never overlaps the scheduled one (the DB lease is the second line of defence).
 concurrency:
@@ -35,7 +34,6 @@ jobs:
       # Secrets (Settings -> Secrets and variables -> Actions -> Secrets)
       SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      GITHUB_TOKEN: ${{ github.token }}
       AI_API_KEY: ${{ secrets.AI_API_KEY }}
       IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
       CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
