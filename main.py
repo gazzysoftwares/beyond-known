@@ -30,8 +30,42 @@ DEFAULT_FEEDS=','.join(['https://www.nasa.gov/news-release/feed/','https://www.t
 def env(name, default=''): return (os.getenv(name) or default).strip()  # empty == unset (GitHub passes unset vars as '')
 def enabled(name): return env(name).lower() in ('1','true','yes')
 def now(): return dt.datetime.now(ZoneInfo(env('TIMEZONE','Asia/Kolkata')))
+_FOLDERS={}
+def folder_slug(link):
+    m=re.fullmatch(r'(?:https?://)?(?:t\.me|telegram\.me)/addlist/([A-Za-z0-9_-]{4,64})/?',link.strip())
+    if not m: raise ValueError('TELEGRAM_FOLDERS entries must look like https://t.me/addlist/<slug>')
+    return m.group(1)
+
+RESERVED_TG={'s','addlist','joinchat','share','proxy','socks','iv','login','addstickers','addemoji','addtheme','setlanguage','confirmphone','contact','boost','c','k','a','z','dl','blog','apps','faq','privacy','tos','api','jobs'}
+def folder_html(html):
+    """Public usernames listed on a t.me/addlist/<slug> page (private chats have none and are skipped)."""
+    soup=BeautifulSoup(html,'html.parser'); found=[]
+    for a in soup.find_all('a',href=True):
+        h=a['href']
+        m=re.fullmatch(r'(?:https?:)?//(?:t\.me|telegram\.me)/([A-Za-z0-9_]{5,32})/?',h) or re.fullmatch(r'tg://resolve\?domain=([A-Za-z0-9_]{5,32}).*',h)
+        if m and m.group(1).lower() not in RESERVED_TG: found.append(m.group(1))
+    for m in re.finditer(r'(?<![\w@])@([A-Za-z][A-Za-z0-9_]{4,31})\b',soup.get_text(' ')): found.append(m.group(1))
+    title=soup.find('meta',property='og:title'); desc=soup.find('meta',property='og:description')
+    return found,(title.get('content','') if title else ''),(desc.get('content','') if desc else '')
+
+def folder_channels():
+    """Channels from Telegram folder links in TELEGRAM_FOLDERS, resolved once per process."""
+    out=[]
+    for link in [x for x in env('TELEGRAM_FOLDERS').split(',') if x.strip()]:
+        slug=folder_slug(link)
+        if slug not in _FOLDERS:
+            try:
+                html=get('https://t.me/addlist/'+slug); names,title,desc=folder_html(html)
+                LOG.info('Telegram folder %r (%s): %s public channels %s',title,desc,len(names),names)
+                if not names: LOG.warning('Folder page lists no public usernames: %s',clean(html)[:600])
+            except requests.RequestException as e:
+                LOG.warning('Telegram folder %s unavailable (%s)',slug,type(e).__name__); names=[]
+            _FOLDERS[slug]=names
+        out+=_FOLDERS[slug]
+    return out
+
 def channels():
-    raw = [env('PRIMARY_CHANNEL','@scihubAI'), *env('TELEGRAM_CHANNELS',DEFAULT_CHANNELS).split(',')]
+    raw = [env('PRIMARY_CHANNEL','@scihubAI'), *env('TELEGRAM_CHANNELS',DEFAULT_CHANNELS).split(','), *folder_channels()]
     out = []
     for x in raw:
         x = x.strip().removeprefix('@')
@@ -67,12 +101,18 @@ def telegram_html(html, channel):
     return items[-int(env('POSTS_PER_CHANNEL','20')):]
 
 def collect_telegram():
-    result=[]
+    """Primary channel's posts first, then the other channels interleaved newest-first, so a large
+    folder doesn't crowd later channels out of the AI's lead limit."""
+    per=[]
     for ch in channels():
         try:
             items=telegram_html(get('https://t.me/s/'+ch),ch)
-            LOG.info('@%s: %s recent text posts',ch,len(items)); result.extend(items)
-        except requests.RequestException as e: LOG.warning('@%s unavailable (%s)',ch,type(e).__name__)
+            LOG.info('@%s: %s recent text posts',ch,len(items)); per.append(items[::-1])
+        except requests.RequestException as e: LOG.warning('@%s unavailable (%s)',ch,type(e).__name__); per.append([])
+    if not per: return []
+    result=per[0][::-1]; rest=per[1:]
+    for i in range(max((len(x) for x in rest),default=0)):
+        result+=[x[i] for x in rest if i<len(x)]
     return result
 
 def rss_html(xml):
@@ -563,8 +603,15 @@ def main():
     a.add_argument('--format',choices=['carousel','reel'])
     a.add_argument('--media',action='store_true',help='check: also upload, verify and delete a probe file')
     a.add_argument('--ai',action='store_true',help='check: also send one tiny request to the AI provider')
+    a.add_argument('--summary',action='store_true',help='sources: only channel names and counts')
     args=a.parse_args()
-    if args.command=='sources': print(json.dumps({'telegram':collect_telegram(),'rss':collect_rss()},indent=2,ensure_ascii=False))
+    if args.command=='sources':
+        tg,rss=collect_telegram(),collect_rss()
+        if args.summary:
+            per={}
+            for i in tg: per[i['channel']]=per.get(i['channel'],0)+1
+            print(json.dumps({'channels':channels(),'telegram_posts':per,'rss_items':len(rss)},indent=2))
+        else: print(json.dumps({'telegram':tg,'rss':rss},indent=2,ensure_ascii=False))
     elif args.command=='demo': demo(args.format or 'carousel')
     elif args.command=='run': daily(args.format)
     elif args.command=='check': check(resolve_format(args.format),args.media,args.ai)

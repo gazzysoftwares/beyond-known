@@ -67,6 +67,7 @@ Repository → Settings → Secrets and variables → Actions.
 | `AI_PROVIDER`, `AI_BASE_URL`, `AI_MODEL` | optional OpenAI-compatible fallback (e.g. Groq or OpenRouter free tiers; key in the `AI_API_KEY` secret) |
 | `AUTO_PUBLISH` | `false` until you have reviewed several drafts |
 | `IG_USER_ID`, `IG_API_VERSION` | from your Meta app |
+| `TELEGRAM_FOLDERS` | `https://t.me/addlist/<slug>` (comma-separated): all public channels in the folder become lead sources (already set) |
 | `CONTENT_FORMAT`, `TIMEZONE`, `PRIMARY_CHANNEL`, `TELEGRAM_CHANNELS`, `RSS_FEEDS`, `MIN_BRAND_FIT` | optional overrides |
 | `MEDIA_BACKEND` (`supabase`/`cloudinary`/`s3`), `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `S3_*` | optional |
 | `GEMINI_DAILY_REQUEST_LIMIT`, `IG_DAILY_PUBLISH_LIMIT`, `ACTIONS_MONTHLY_MINUTES_BUDGET`, `STORAGE_MAX_BYTES`, `DB_MAX_BYTES` | optional guard overrides |
@@ -78,6 +79,7 @@ With the GitHub CLI (it prompts for the value, so it never appears in shell hist
 
 - `.github/workflows/daily.yml`: runs on `cron: '23 13 * * *'` (18:53 IST) and on **Run workflow**
   (manual dispatch) with `mode`:
+  - `sources`: lists the channels (including folder channels) and how many recent posts each has. No AI, no database.
   - `check`: validates the configuration, schema, database size and quotas. Generates nothing.
   - `check-media`: also uploads, verifies and deletes a tiny probe file in the media bucket.
   - `run`: the full daily job. Drafts (`output/`) are kept as a 3-day artifact for review.

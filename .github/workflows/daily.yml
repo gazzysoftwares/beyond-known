@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'check = config/DB/quotas; check-media = + storage probe; check-ai = + one AI request; run = full daily run'
+        description: 'sources = list channels/posts found (no AI, no DB); check = config/DB/quotas; check-media = + storage probe; check-ai = + one AI request; run = full daily run'
         type: choice
-        options: [check, check-media, check-ai, run]
+        options: [check, check-media, check-ai, run, sources]
         default: check
       format:
         description: 'Content format override'
@@ -69,6 +69,7 @@ jobs:
       STORAGE_MAX_BYTES: ${{ vars.STORAGE_MAX_BYTES }}
       DB_MAX_BYTES: ${{ vars.DB_MAX_BYTES }}
       RUN_DEADLINE_MINUTES: '16'
+      TELEGRAM_FOLDERS: ${{ vars.TELEGRAM_FOLDERS }}
       MODE: ${{ github.event_name == 'schedule' && 'run' || inputs.mode }}
       FORMAT: ${{ github.event_name == 'schedule' && 'auto' || inputs.format }}
     steps:
@@ -107,6 +108,7 @@ jobs:
             run) python main.py run $fmt ;;
             check-media) python main.py check $fmt --media ;;
             check-ai) python main.py check $fmt --ai ;;
+            sources) python main.py sources --summary ;;
             *) python main.py check $fmt ;;
           esac
 
