@@ -288,6 +288,21 @@ class AIProviderTests(unittest.TestCase):
         with patch.dict(os.environ, {**self.ENV, **self.OPENAI, 'GEMINI_API_KEY':'k'}), patch.object(main,'ai_call',side_effect=main.QuotaExceeded('cap')):
             with self.assertRaises(main.QuotaExceeded): main.ai('p',{})
 
+    def test_corroborated_evidence_ranked_first(self):
+        items=[{'url':'https://a.example/1','text':'Bees learn tiny puzzles — x'},
+               {'url':'https://b.example/2','text':'Giant telescope spots ancient galaxy cluster — x'},
+               {'url':'https://c.example/3','text':'Ancient galaxy cluster seen by telescope — x'}]
+        self.assertEqual([i['url'][8] for i in main.rank_evidence(items)],['b','c','a'])
+
+    def test_draft_with_one_source_site_is_repaired_once(self):
+        ev=[{'kind':'evidence','url':f'https://{d}.example/{i}','text':'Story — body text here'} for i,d in enumerate(['a','a','b'])]
+        good={'topic':'T','category':'Science','brand_fit':90,'caption':'C','hashtags':['#Science'],'slides':[{'heading':'H','body':'B'}]*5}
+        answers=[dict(good,evidence_ids=[0,1]),dict(good,evidence_ids=[0,2]),{'approved':True,'reason':'ok'}]
+        with patch.dict(os.environ, {**self.ENV, **self.OPENAI}), patch.object(main,'ai',side_effect=answers) as ai:
+            p=main.editorial([],ev,[])
+        self.assertEqual(p['evidence_ids'],[0,2]); self.assertEqual(ai.call_count,3)
+        self.assertEqual(ai.call_args_list[0][0][1]['evidence'][2]['source'],'b.example')
+
     def test_small_context_providers_get_compact_input(self):
         evidence = [{'kind': 'evidence', 'url': f'https://s{i}.example/a', 'text': 'x' * 3000} for i in range(60)]
         seen = {}
