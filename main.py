@@ -236,7 +236,7 @@ def ai_call(provider, prompt, data):
     if not re.fullmatch(r'[\w./:-]+',model): raise ValueError('Invalid AI model')
     # Free-tier guard. Gemini quotas reset at midnight Pacific time; others are counted per UTC day.
     period=f'ai:{provider}:'+(pacific_day() if provider=='gemini' else dt.datetime.now(dt.timezone.utc).date().isoformat())
-    if RUN['store']: take_quota(RUN['store'],'ai_requests',1,limit('AI_DAILY_REQUEST_LIMIT',limit('GEMINI_DAILY_REQUEST_LIMIT',6)),period)
+    if RUN['store']: take_quota(RUN['store'],'ai_requests',1,limit('AI_DAILY_REQUEST_LIMIT',limit('GEMINI_DAILY_REQUEST_LIMIT',20)),period)
     check_deadline('AI request')
     system=(ROOT/'editorial.md').read_text(encoding='utf-8')+'\n'+prompt;user=json.dumps(data,ensure_ascii=False);timeout=max(10,min(120,time_left()))
     if provider=='gemini':

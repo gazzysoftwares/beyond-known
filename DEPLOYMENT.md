@@ -115,7 +115,7 @@ First deployment:
 
 | Guard | Default | Enforced by |
 |---|---|---|
-| AI requests per day (Pacific day for Gemini, UTC otherwise) | 6 (a run uses 2) | `bk_consume_quota` before every call |
+| AI requests per day, per provider (Pacific day for Gemini, UTC otherwise) | 20 (a run uses 2–3) | `bk_consume_quota` before every call |
 | Instagram `media_publish` per day | 1 | `bk_consume_quota` + Instagram `content_publishing_limit` |
 | Actions minutes per month | 1,200 (runtime rounded up + 2 min setup) | checked before work starts |
 | Active temporary media | 500 MB | checked before upload |
