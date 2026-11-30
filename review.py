@@ -74,8 +74,10 @@ def setup(function_url):
     if not _env('TELEGRAM_ADMIN_CHAT_ID'):
         call('deleteWebhook')  # getUpdates only works without a webhook
         chats = {}
-        for u in call('getUpdates', {'allowed_updates': json.dumps(['message'])}):
-            m = u.get('message') or {}
+        updates = call('getUpdates', {'timeout': '0'})
+        out['updates_received'] = len(updates)
+        for u in updates:
+            m = u.get('message') or u.get('my_chat_member') or (u.get('callback_query') or {}).get('message') or {}
             c = m.get('chat') or {}
             if c.get('type') == 'private': chats[str(c['id'])] = '@' + (c.get('username') or c.get('first_name') or '?')
         out['private_chats'] = chats or 'none yet: open the bot in Telegram, press Start, then run telegram-setup again'
