@@ -53,6 +53,8 @@ jobs:
       TIMEZONE: ${{ vars.TIMEZONE }}
       PRIMARY_CHANNEL: ${{ vars.PRIMARY_CHANNEL }}
       TELEGRAM_CHANNELS: ${{ vars.TELEGRAM_CHANNELS }}
+      VIRAL_LIFT: ${{ vars.VIRAL_LIFT }}
+      PERFORMANCE_DAYS: ${{ vars.PERFORMANCE_DAYS }}
       RSS_FEEDS: ${{ vars.RSS_FEEDS }}
       MIN_BRAND_FIT: ${{ vars.MIN_BRAND_FIT }}
       IG_USER_ID: ${{ vars.IG_USER_ID }}

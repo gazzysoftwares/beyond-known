@@ -130,6 +130,17 @@ class SQLiteStore:
     def published_since(self, day):
         return [dict(r) for r in self.db.execute("SELECT day,media FROM jobs WHERE status='published' AND day>=? ORDER BY day", (day,))]
 
+    def post_performance(self, day):
+        """Published posts since `day` with their topic, category and latest Instagram metrics."""
+        rows = self.db.execute("SELECT j.day,j.topic,j.package,a.metrics FROM analytics a JOIN jobs j ON j.day=a.day WHERE j.status='published' AND j.day>=? ORDER BY j.day", (day,))
+        out = []
+        for r in rows:
+            try: pkg = json.loads(r['package'] or '{}')
+            except ValueError: pkg = {}
+            cat = pkg.get('category', '') if isinstance(pkg, dict) else ''
+            out.append({'day': r['day'], 'topic': r['topic'], 'category': cat, 'metrics': json.loads(r['metrics'] or '{}')})
+        return out
+
     def consume_quota(self, period, resource, amount, limit):
         if amount > limit: return False
         self.db.execute('BEGIN IMMEDIATE')
@@ -246,6 +257,14 @@ class SupabaseStore:
 
     def published_since(self, day):
         return self._req('GET', '/bk_jobs', {'select': 'day,media', 'status': 'eq.published', 'day': 'gte.' + day, 'order': 'day.asc'})
+
+    def post_performance(self, day):
+        jobs = {str(j['day']): j for j in self._req('GET', '/bk_jobs', {'select': 'day,topic,category:package->>category', 'status': 'eq.published', 'day': 'gte.' + day})}
+        out = []
+        for a in self._req('GET', '/bk_analytics', {'select': 'day,metrics', 'day': 'gte.' + day, 'order': 'day.asc'}):
+            j = jobs.get(str(a['day']))
+            if j: out.append({'day': str(a['day']), 'topic': j.get('topic') or '', 'category': j.get('category') or '', 'metrics': a.get('metrics') or {}})
+        return out
 
     def consume_quota(self, period, resource, amount, limit):
         return self.rpc('bk_consume_quota', p_period=period, p_resource=resource, p_amount=amount, p_limit=limit) is True

@@ -93,6 +93,33 @@ class FakeSession:
     def close(self): pass
 
 
+class PerformanceTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory(); self.st = store.SQLiteStore(Path(self.dir.name) / 's.sqlite3')
+    def tearDown(self): self.st.close(); self.dir.cleanup()
+    def post(self, day, cat, reach, shares=0, status='published'):
+        self.st.claim(day, 'r', 60, 2)
+        self.st.update_job(day, 'r', status=status, topic='T ' + day, package={'category': cat}, media='1' + day.replace('-', ''))
+        self.st.upsert_analytics('1' + day.replace('-', ''), day, {'reach': reach, 'shares': shares})
+    def test_viral_niche_detected_and_passed_to_ai(self):
+        today = main.now().date()
+        d = lambda n: (today - main.dt.timedelta(days=n)).isoformat()
+        self.post(d(1), 'Cybersecurity', 5000, 200); self.post(d(2), 'Cybersecurity', 4000, 150)
+        self.post(d(3), 'Space', 600); self.post(d(4), 'Space', 500); self.post(d(5), 'Math', 400)
+        self.post(d(6), 'AI', 99999, status='draft')  # unpublished: ignored
+        perf = main.performance(self.st)
+        self.assertEqual(perf['viral_niches'], ['Cybersecurity'])
+        self.assertEqual(perf['niches'][0]['posts'], 2); self.assertEqual(perf['top_posts'][0]['category'], 'Cybersecurity')
+        seen = {}
+        def fake_ai(prompt, data): seen.update(data); return {'skip': True}
+        with patch.object(main, 'ai', side_effect=fake_ai), self.assertRaises(ValueError):
+            main.editorial([], [{'url': 'https://a.example/1', 'text': 'x — y'}, {'url': 'https://b.example/2', 'text': 'x — y'}], [], perf)
+        self.assertEqual(seen['performance']['viral_niches'], ['Cybersecurity'])
+    def test_too_little_data_means_no_trend(self):
+        self.post(main.now().date().isoformat(), 'Space', 100)
+        self.assertIsNone(main.performance(self.st))
+
+
 class SupabaseStoreTests(unittest.TestCase):
     def test_rejects_publishable_key_and_plain_http(self):
         with self.assertRaises(ValueError): store.SupabaseStore('https://x.supabase.co', 'sb_publishable_abc', FakeSession([]))

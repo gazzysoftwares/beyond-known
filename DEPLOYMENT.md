@@ -10,7 +10,9 @@ GitHub Actions (cron 13:23 UTC + manual dispatch, 20-min timeout, one run at a t
        ├─ Supabase Postgres (Data API, secret key)    jobs · runs · quota_usage · media_objects · analytics · run_events
        │    ├─ bk_claim_job()    atomic per-day lease lock (no double runs)
        │    └─ bk_consume_quota() atomic free-tier counters
-       ├─ Telegram public previews (leads) + 13 science RSS feeds (evidence, ranked so stories covered by several sites come first)
+       ├─ Telegram public previews of 17 channels (leads) + 24 science / tech / cybersecurity RSS feeds
+       │    (evidence, ranked so stories covered by several sites come first)
+       ├─ Instagram results per niche → a niche scoring ≥1.5× the account average ("viral") is kept going
        ├─ AI draft (Gemini free tier → Groq fallback) → needs ≥2 different source sites → one repair try → AI fact-check
        ├─ Pillow slides / FFmpeg reel
        ├─ Supabase Storage (public bucket, temporary)  →  Instagram containers → media_publish
@@ -70,6 +72,7 @@ Repository → Settings → Secrets and variables → Actions.
 | `AUTO_PUBLISH` | `false` until you have reviewed several drafts |
 | `IG_USER_ID`, `IG_API_VERSION` | from your Meta app |
 | `TELEGRAM_CHANNELS` | optional – empty = built-in 17 channels (@scihubAI, @themindsetinmaking and the 15 channels of the "Tech" folder). `TELEGRAM_FOLDERS` accepts `t.me/addlist/…` links, but Telegram's public folder page doesn't list its channels, so list @usernames instead |
+| `VIRAL_LIFT`, `PERFORMANCE_DAYS` | optional – `1.5`, `45`: how much better than average a niche must do, over how many days, to be kept going |
 | `CONTENT_FORMAT`, `TIMEZONE`, `PRIMARY_CHANNEL`, `TELEGRAM_CHANNELS`, `RSS_FEEDS`, `MIN_BRAND_FIT` | optional overrides |
 | `MEDIA_BACKEND` (`supabase`/`cloudinary`/`s3`), `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `S3_*` | optional |
 | `GEMINI_DAILY_REQUEST_LIMIT`, `IG_DAILY_PUBLISH_LIMIT`, `ACTIONS_MONTHLY_MINUTES_BUDGET`, `STORAGE_MAX_BYTES`, `DB_MAX_BYTES` | optional guard overrides |
