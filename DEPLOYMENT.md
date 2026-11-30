@@ -19,7 +19,7 @@ GitHub Actions (cron 07:23 / 13:23 / 15:47 UTC + manual dispatch, 20-min timeout
        ├─ cover photo from Openverse (no key; public domain / CC0 / CC BY only, credited) → Pillow slides / FFmpeg reel
        ├─ Supabase Storage (public bucket, temporary) → Telegram bot: slides + caption + ✅/❌ buttons
        │    tap → Supabase Edge Function `telegram-review` (webhook) → bk_review() records the decision
-       ├─ next run: approved → Instagram containers → media_publish
+       ├─ next run: approved → Telegram channel (if set) → Instagram containers → media_publish (if AUTO_PUBLISH)
        └─ delete temporary media · fetch post insights · persist the run log
 ```
 
@@ -78,6 +78,7 @@ Repository → Settings → Secrets and variables → Actions.
 | `AUTO_PUBLISH` | `false` until you have reviewed several drafts |
 | `IG_USER_ID`, `IG_API_VERSION` | from your Meta app |
 | `TELEGRAM_ADMIN_CHAT_ID` | your Telegram user ID (found by the `telegram-setup` mode); only this account can approve |
+| `TELEGRAM_POST_CHAT_ID` | optional – `@yourchannel` or `-100…` id: approved drafts are also posted to this Telegram channel (the bot must be a channel admin with "Post messages"; `telegram-setup` checks it) |
 | `REQUIRE_APPROVAL`, `REVIEW_HOURS`, `IMAGES` | optional – `true`, `36`, `true` |
 | `TELEGRAM_CHANNELS` | optional – empty = built-in 16 channels (@scihubAI and the 15 channels of the "Tech" folder). `TELEGRAM_FOLDERS` accepts `t.me/addlist/…` links, but Telegram's public folder page doesn't list its channels, so list @usernames instead |
 | `VIRAL_LIFT`, `PERFORMANCE_DAYS` | optional – `1.5`, `45`: how much better than average a niche must do, over how many days, to be kept going |

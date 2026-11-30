@@ -7,7 +7,7 @@ from __future__ import annotations
 import datetime as dt, json, os, sqlite3, time
 from pathlib import Path
 
-SCHEMA_VERSION = 2  # Supabase migration version this code expects (supabase/migrations)
+SCHEMA_VERSION = 3  # Supabase migration version this code expects (supabase/migrations)
 TOPIC_STATUSES = ('published', 'publishing', 'draft', 'approved', 'rejected')  # topics not to repeat
 
 
@@ -52,8 +52,10 @@ SQLITE_MIGRATIONS = [
      "ALTER TABLE jobs ADD COLUMN review_deadline TEXT",
      "ALTER TABLE jobs ADD COLUMN reviewed_at TEXT",
      "ALTER TABLE jobs ADD COLUMN media_urls TEXT"],
+    # 4: Telegram channel posting (mirrors 20261130120000_telegram_channel.sql)
+    ["ALTER TABLE jobs ADD COLUMN telegram_post TEXT NOT NULL DEFAULT ''"],
 ]
-JOB_FIELDS = {'status', 'topic', 'format', 'container', 'media', 'package', 'error', 'lease_expires', 'review_token', 'review_deadline', 'media_urls'}
+JOB_FIELDS = {'status', 'topic', 'format', 'container', 'media', 'package', 'error', 'lease_expires', 'review_token', 'review_deadline', 'media_urls', 'telegram_post'}
 JSON_FIELDS = ('package', 'media_urls')
 
 

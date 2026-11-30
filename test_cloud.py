@@ -277,6 +277,32 @@ class ReviewFlowTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'REQUIRE_APPROVAL'): main.daily()
         self.assertIsNone(self.job())
 
+    def approve(self):
+        st = self.store(); self.assertEqual(st.review(self.sent[0][0], self.sent[0][1], 'approved'), 'ok'); st.close()
+
+    def test_channel_only_posts_once_without_instagram(self):
+        posts = []
+        with patch.dict(os.environ, {'AUTO_PUBLISH': 'false', 'TELEGRAM_POST_CHAT_ID': '@beyondknownchannel'}),              patch.object(main.review, 'post_to_channel', side_effect=lambda u, c, f: posts.append((u, c, f)) or str(700 + len(posts))):
+            main.daily(); self.approve(); main.daily(); main.daily()
+        self.assertEqual(len(posts), 1)
+        j = self.job(); self.assertEqual((j['status'], j['telegram_post']), ('published', '701'))
+        self.assertEqual(posts[0][0], j['media_urls']); self.assertIn('Sources:', posts[0][1])
+        self.assertEqual(sorted(self.host.deleted), sorted(self.host.uploaded))
+
+    def test_instagram_failure_after_channel_post_never_reposts_channel(self):
+        posts, ig = [], FakeIG()
+        with patch.dict(os.environ, {'TELEGRAM_POST_CHAT_ID': '-1001234567890'}),              patch.object(main.review, 'post_to_channel', side_effect=lambda u, c, f: posts.append(1) or '55'), patch.object(main, 'ig', ig):
+            main.daily(); self.approve()
+            with patch.object(main, 'create_container', side_effect=RuntimeError('Instagram HTTP 500')): main.daily()
+            j = self.job(); self.assertEqual((j['status'], j['telegram_post']), ('approved', '55'))
+            main.daily()
+        self.assertEqual(len(posts), 1); self.assertEqual(len(ig.published), 1); self.assertEqual(self.job()['status'], 'published')
+
+    def test_bad_channel_setting_stops_in_preflight(self):
+        with patch.dict(os.environ, {'TELEGRAM_POST_CHAT_ID': 'my channel'}), self.assertRaisesRegex(RuntimeError, 'TELEGRAM_POST_CHAT_ID'):
+            main.daily()
+        self.assertIsNone(self.job())
+
     def test_rejected_draft_never_posts(self):
         ig = FakeIG()
         with patch.object(main, 'ig', ig): main.daily()

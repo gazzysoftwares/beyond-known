@@ -58,6 +58,30 @@ def send_review(day, token, paths, caption_text, package, fmt, chat_id=None):
     call('sendMessage', {'chat_id': chat, 'text': text, 'disable_web_page_preview': 'true', 'reply_markup': json.dumps(buttons)})
 
 
+def channel():
+    """Public channel to post approved drafts to: @username or -100... id (TELEGRAM_POST_CHAT_ID)."""
+    c = _env('TELEGRAM_POST_CHAT_ID')
+    if c and not re.fullmatch(r'@[A-Za-z][A-Za-z0-9_]{4,31}|-100\d{5,15}', c): raise RuntimeError('TELEGRAM_POST_CHAT_ID must be @channelname or -100... id')
+    return c
+
+
+def post_to_channel(urls, caption_text, fmt):
+    """Post the approved, already-uploaded media (public URLs) to the channel. Returns the message id.
+    Short captions ride on the first photo; long ones (Telegram media caption limit 1024) follow as text."""
+    chat = channel()
+    short = len(caption_text) <= 1024
+    if fmt == 'reel':
+        msg = call('sendVideo', {'chat_id': chat, 'video': urls[0], 'supports_streaming': 'true', **({'caption': caption_text} if short else {})}, timeout=180)
+        first = msg['message_id']
+    else:
+        media = [{'type': 'photo', 'media': u} for u in urls[:10]]
+        if short: media[0]['caption'] = caption_text
+        first = call('sendMediaGroup', {'chat_id': chat, 'media': json.dumps(media)}, timeout=180)[0]['message_id']
+    if not short:
+        call('sendMessage', {'chat_id': chat, 'text': caption_text[:CAPTION_LIMIT], 'disable_web_page_preview': 'true'})
+    return str(first)
+
+
 def notify(text):
     """Best-effort status message to the admin (failures, publishes). Never raises."""
     if not configured(): return
@@ -90,4 +114,10 @@ def setup(function_url):
     out['webhook'] = {'url_set': info.get('url') == function_url, 'pending': info.get('pending_update_count'), 'last_error': info.get('last_error_message', '')}
     call('sendMessage', {'chat_id': _env('TELEGRAM_ADMIN_CHAT_ID'), 'text': '✅ Beyond Known is connected. Daily drafts will arrive here for approval.'})
     out['test_message'] = 'sent'
+    if channel():
+        chat = call('getChat', {'chat_id': channel()})
+        member = call('getChatMember', {'chat_id': chat['id'], 'user_id': me['id']})
+        can_post = member.get('status') == 'creator' or (member.get('status') == 'administrator' and member.get('can_post_messages', chat.get('type') != 'channel'))
+        out['channel'] = {'title': chat.get('title'), 'type': chat.get('type'), 'id': chat['id'], 'bot_status': member.get('status'), 'can_post': bool(can_post)}
+        if not can_post: out['channel']['fix'] = 'Add @' + me.get('username', '') + ' as an administrator of the channel with "Post messages" permission'
     return out

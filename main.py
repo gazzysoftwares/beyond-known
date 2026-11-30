@@ -600,6 +600,8 @@ def preflight(fmt, need_ai=True):
     for role in ('headline','body','mono'):
         try: font(20,role)
         except RuntimeError: problems.append(f'No usable {role} font'); break
+    try: review.channel()
+    except RuntimeError as e: problems.append(str(e))
     if enabled('AUTO_PUBLISH'):
         if not env('IG_USER_ID').isdigit() or not env('IG_ACCESS_TOKEN') or not re.fullmatch(r'v\d+\.\d+',env('IG_API_VERSION')): problems.append('AUTO_PUBLISH needs IG_USER_ID, IG_ACCESS_TOKEN and IG_API_VERSION')
         if media_host.backend_name()=='none': problems.append('AUTO_PUBLISH needs a media backend (Supabase Storage, Cloudinary or S3)')
@@ -656,30 +658,50 @@ def expire_reviews(st, host):
                     except Exception as e: LOG.warning('Media cleanup deferred: %s',e)
 
 def publish_approved(st, host, run_id, today):
-    """Publish drafts the reviewer approved, using the exact files they saw. Returns True if one was posted."""
+    """Post drafts the reviewer approved, using the exact files they saw, to every destination that is
+    switched on: the Telegram channel (TELEGRAM_POST_CHAT_ID) and Instagram (AUTO_PUBLISH). Each
+    destination is recorded as soon as it succeeds, so a retry never posts twice. Returns True if a
+    draft finished posting."""
+    ig_on=bool(host) and enabled('AUTO_PUBLISH') and ig_configured()
+    tg_on=bool(review.channel()) and review.configured()
     for job in st.jobs_with_status('approved'):
         day=str(job['day'])
-        if not host or not enabled('AUTO_PUBLISH') or not ig_configured():
-            LOG.info('Draft for %s is approved; AUTO_PUBLISH/Instagram not set up, so it is not posted',day);continue
-        if st.quota_used('ig:'+today,'ig_publish')>=limit('IG_DAILY_PUBLISH_LIMIT',1):
-            LOG.info('Approved draft %s waits: today\'s publish limit is used',day);return False
+        tg_due=tg_on and not job.get('telegram_post')
+        if not tg_due and not ig_on:
+            LOG.info('Draft for %s is approved; no destination is switched on (Telegram channel / Instagram), so it is not posted',day);continue
+        ig_room=ig_on and st.quota_used('ig:'+today,'ig_publish')<limit('IG_DAILY_PUBLISH_LIMIT',1)
+        if not tg_due and not ig_room:
+            LOG.info('Approved draft %s waits: the Instagram publish limit for today is used',day);return False
         if not st.begin_publish(day,run_id,limit('LEASE_MINUTES',30)*60): continue  # another run owns it, or it just expired
+        p=job.get('package') or {}
         try:
             urls=job.get('media_urls') or []
             if not urls: raise RuntimeError('approved draft has no uploaded media')
-            p=job.get('package') or {}
-            cid=create_container(urls,job.get('format') or 'carousel',caption(p))
-            check_deadline('publishing')
-            reserve_publish(st,today)  # the posting day's slot
-            st.update_job(day,run_id,status='publishing',container=cid)  # before publishing: reconcilable, never re-posted
-            mid=publish_container(cid)
-            st.update_job(day,run_id,status='published',media=mid,lease_expires=None)
-            LOG.info('Published approved draft %s as %s',day,mid);review.notify(f'📣 Posted to Instagram: {p.get("topic","")}')
+            cap=caption(p);fmt=job.get('format') or 'carousel'
+            if tg_due:
+                msg=review.post_to_channel(urls,cap,fmt)
+                st.update_job(day,run_id,telegram_post=msg)  # recorded at once: never posted to the channel twice
+                LOG.info('Posted approved draft %s to the Telegram channel (message %s)',day,msg)
+                review.notify(f'📣 Posted to the Telegram channel: {p.get("topic","")}')
+            if ig_on and not ig_room:
+                st.update_job(day,run_id,lease_expires=None)  # Instagram later, within the review window
+                LOG.info('Instagram post for %s waits: the publish limit for today is used',day);return False
+            if ig_on:
+                cid=create_container(urls,fmt,cap)
+                check_deadline('publishing')
+                reserve_publish(st,today)  # the posting day's slot
+                st.update_job(day,run_id,status='publishing',container=cid)  # before publishing: reconcilable, never re-posted
+                mid=publish_container(cid)
+                st.update_job(day,run_id,status='published',media=mid,lease_expires=None)
+                LOG.info('Published approved draft %s to Instagram as %s',day,mid);review.notify(f'📣 Posted to Instagram: {p.get("topic","")}')
+            else:
+                st.update_job(day,run_id,status='published',lease_expires=None)
             try: cleanup_media(st,host,day=day)
             except Exception as e: LOG.warning('Media cleanup deferred to next run: %s',e)
             return True
         except Exception as e:
-            # Before 'publishing' nothing was posted: stay approved so a later run retries (until the review window ends).
+            # Before Instagram's 'publishing' step nothing ambiguous happened: stay approved so a later run
+            # retries only what is still missing (until the review window ends).
             try: st.update_job(day,run_id,error=f'{type(e).__name__}: {e}'[:500],lease_expires=None)
             except Exception: pass
             LOG.error('Publishing approved draft %s failed: %s',day,e);review.notify(f'⚠️ Posting the approved draft for {day} failed: {e}'[:300])
