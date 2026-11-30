@@ -283,9 +283,9 @@ class AIProviderTests(unittest.TestCase):
             if 'evidence' in data and 'draft' not in data: seen.update(data); return {'skip': True}
         with patch.dict(os.environ, {**self.ENV, **self.OPENAI}), patch.object(main, 'ai', side_effect=fake_ai):
             with self.assertRaises(ValueError): main.editorial([], evidence, [])
-        self.assertEqual(len(seen['evidence']), 24); self.assertEqual(len(seen['evidence'][0]['text']), 450)
+        self.assertEqual(len(seen['evidence']), 20); self.assertEqual(len(seen['evidence'][0]['text']), 400)
         self.assertEqual(seen['evidence'][5]['id'], 5)
-        self.assertLess(len(json.dumps(seen)), 24000)  # fits small free-tier context windows
+        self.assertLess(len(json.dumps(seen)), 16000)  # fits small free-tier context windows
 
 
 if __name__ == '__main__': unittest.main()
