@@ -1,6 +1,7 @@
 import unittest, tempfile
 from pathlib import Path
 from unittest.mock import patch
+import os; os.environ['BK_NO_DOTENV']='1'
 import main
 class Tests(unittest.TestCase):
     def test_channels(self):

@@ -2,6 +2,7 @@
 import json, os, sqlite3, tempfile, time, unittest, unittest.mock
 from pathlib import Path
 from unittest.mock import patch
+import os; os.environ['BK_NO_DOTENV']='1'
 import main, store, media
 
 
@@ -275,6 +276,17 @@ class AIProviderTests(unittest.TestCase):
             post.side_effect = [bad, good]
             self.assertEqual(main.ai('p', {}), {'ok': True})
             self.assertEqual(post.call_args_list[1][0][0], 'https://api.groq.example/openai/v1/chat/completions')
+
+    def test_spent_gemini_guard_falls_back_to_next_provider(self):
+        calls=[]
+        def fake(provider,prompt,data):
+            calls.append(provider)
+            if provider=='gemini': raise main.QuotaExceeded('gemini cap')
+            return {'ok':True}
+        with patch.dict(os.environ, {**self.ENV, **self.OPENAI, 'GEMINI_API_KEY':'k'}), patch.object(main,'ai_call',side_effect=fake):
+            self.assertEqual(main.ai('p',{}),{'ok':True}); self.assertEqual(calls,['gemini','openai'])
+        with patch.dict(os.environ, {**self.ENV, **self.OPENAI, 'GEMINI_API_KEY':'k'}), patch.object(main,'ai_call',side_effect=main.QuotaExceeded('cap')):
+            with self.assertRaises(main.QuotaExceeded): main.ai('p',{})
 
     def test_small_context_providers_get_compact_input(self):
         evidence = [{'kind': 'evidence', 'url': f'https://s{i}.example/a', 'text': 'x' * 3000} for i in range(60)]

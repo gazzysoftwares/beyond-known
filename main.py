@@ -10,7 +10,7 @@ from PIL import Image, ImageDraw, ImageFont
 import store as state_store, media as media_host
 
 ROOT = Path(__file__).resolve().parent
-load_dotenv(ROOT / '.env')
+if not os.getenv('BK_NO_DOTENV'): load_dotenv(ROOT / '.env')  # tests set BK_NO_DOTENV so a local .env can't leak in
 OUT = ROOT / 'output'
 LOG = logging.getLogger('beyond-known'); LOG.setLevel(logging.INFO)
 # Run-scoped context: one shared deadline (monotonic seconds) and the store used for quota checks.
@@ -198,11 +198,14 @@ class AIHTTPError(RuntimeError): pass
 def ai(prompt, data):
     providers=[p for p in ai_providers() if all(ai_config(p)[2:])]
     if not providers: raise RuntimeError('Configure an AI provider: GEMINI_API_KEY (free tier) or AI_BASE_URL+AI_API_KEY+AI_MODEL')
-    errors=[]
+    errors=[];capped=0
     for provider in providers:
         try: return ai_call(provider,prompt,data)
+        except QuotaExceeded as e:  # this provider's daily guard is spent; another provider may still have room
+            capped+=1;errors.append(f'{provider}: {e}'[:240]);LOG.warning('AI provider %s skipped (%s)',provider,e)
         except (AIHTTPError,requests.RequestException) as e:
             errors.append(f'{provider}: {e}'[:240]);LOG.warning('AI provider %s failed (%s); trying the next one',provider,e)
+    if capped==len(providers): raise QuotaExceeded(' | '.join(errors))
     raise RuntimeError('All AI providers failed: '+' | '.join(errors))
 
 def ai_call(provider, prompt, data):
