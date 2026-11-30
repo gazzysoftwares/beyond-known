@@ -333,6 +333,36 @@ class ReviewFlowTests(unittest.TestCase):
         self.assertEqual(self.job()['status'], 'published')
 
 
+class InstagramTokenTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory(); self.st = store.SQLiteStore(Path(self.dir.name) / 's.sqlite3')
+    def tearDown(self): main.RUN['ig_token'] = None; self.st.close(); self.dir.cleanup()
+    def age(self, days):
+        d = json.loads(self.st.get_setting('ig_token')['value'])
+        old = (store.utcnow() - main.dt.timedelta(days=days)).isoformat()
+        d.update(renewed_at=old, first_seen=old); self.st.set_setting('ig_token', json.dumps(d))
+
+    def test_renews_weekly_and_keeps_using_the_renewed_token(self):
+        ok = unittest.mock.Mock(ok=True, content=b'1'); ok.json.return_value = {'access_token': 'T2', 'expires_in': 5184000}
+        with patch.dict(os.environ, {'IG_ACCESS_TOKEN': 'T1'}), patch.object(main.requests, 'get', return_value=ok) as get:
+            main.sync_ig_token(self.st); self.assertEqual(main.RUN['ig_token'], 'T1'); get.assert_not_called()
+            self.age(8); main.sync_ig_token(self.st)
+            self.assertEqual(main.RUN['ig_token'], 'T2'); self.assertEqual(get.call_args[1]['params']['access_token'], 'T1')
+            main.sync_ig_token(self.st); self.assertEqual(main.RUN['ig_token'], 'T2'); self.assertEqual(get.call_count, 1)
+        with patch.dict(os.environ, {'IG_ACCESS_TOKEN': 'T9'}):  # secret replaced in GitHub: it wins
+            main.sync_ig_token(self.st); self.assertEqual(main.RUN['ig_token'], 'T9')
+
+    def test_failed_renewal_near_expiry_warns_without_leaking(self):
+        bad = unittest.mock.Mock(ok=False, status_code=400, content=b'{}'); bad.json.return_value = {}
+        with patch.dict(os.environ, {'IG_ACCESS_TOKEN': 'SECRET-TOKEN'}), patch.object(main.requests, 'get', return_value=bad),              patch.object(main.review, 'notify') as note:
+            main.sync_ig_token(self.st)
+            d = json.loads(self.st.get_setting('ig_token')['value'])
+            d.update(renewed_at=(store.utcnow() - main.dt.timedelta(days=55)).isoformat(), expires_at=(store.utcnow() + main.dt.timedelta(days=5)).isoformat())
+            self.st.set_setting('ig_token', json.dumps(d)); main.sync_ig_token(self.st)
+        self.assertEqual(main.RUN['ig_token'], 'SECRET-TOKEN'); note.assert_called_once()
+        self.assertNotIn('SECRET-TOKEN', note.call_args[0][0])
+
+
 class TelegramClientTests(unittest.TestCase):
     def test_connection_errors_never_expose_the_token(self):
         token = '123456:' + 'S' * 35

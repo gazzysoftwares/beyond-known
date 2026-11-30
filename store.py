@@ -7,7 +7,7 @@ from __future__ import annotations
 import datetime as dt, json, os, sqlite3, time
 from pathlib import Path
 
-SCHEMA_VERSION = 3  # Supabase migration version this code expects (supabase/migrations)
+SCHEMA_VERSION = 4  # Supabase migration version this code expects (supabase/migrations)
 TOPIC_STATUSES = ('published', 'publishing', 'draft', 'approved', 'rejected')  # topics not to repeat
 
 
@@ -54,6 +54,8 @@ SQLITE_MIGRATIONS = [
      "ALTER TABLE jobs ADD COLUMN media_urls TEXT"],
     # 4: Telegram channel posting (mirrors 20261130120000_telegram_channel.sql)
     ["ALTER TABLE jobs ADD COLUMN telegram_post TEXT NOT NULL DEFAULT ''"],
+    # 5: settings maintained by the runs (mirrors 20261130140000_settings.sql)
+    ["CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at TEXT NOT NULL)"],
 ]
 JOB_FIELDS = {'status', 'topic', 'format', 'container', 'media', 'package', 'error', 'lease_expires', 'review_token', 'review_deadline', 'media_urls', 'telegram_post'}
 JSON_FIELDS = ('package', 'media_urls')
@@ -144,6 +146,13 @@ class SQLiteStore:
     def recent_topics(self, limit=30):
         marks = ','.join('?' * len(TOPIC_STATUSES))
         return [r[0] for r in self.db.execute(f"SELECT topic FROM jobs WHERE status IN ({marks}) AND topic<>'' ORDER BY day DESC LIMIT ?", (*TOPIC_STATUSES, limit))]
+
+    def get_setting(self, key):
+        r = self.db.execute('SELECT value,updated_at FROM settings WHERE key=?', (key,)).fetchone()
+        return dict(r) if r else None
+
+    def set_setting(self, key, value):
+        self.db.execute('INSERT INTO settings(key,value,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at', (key, value, utcnow().isoformat()))
 
     def review(self, day, token, decision):
         """Same contract as the bk_review RPC (used by tests and local runs)."""
@@ -286,6 +295,13 @@ class SupabaseStore:
     def recent_topics(self, limit=30):
         rows = self._req('GET', '/bk_jobs', {'select': 'topic', 'status': 'in.(' + ','.join(TOPIC_STATUSES) + ')', 'topic': 'neq.', 'order': 'day.desc', 'limit': str(limit)})
         return [r['topic'] for r in rows]
+
+    def get_setting(self, key):
+        rows = self._req('GET', '/bk_settings', {'key': 'eq.' + key, 'select': 'value,updated_at'})
+        return rows[0] if rows else None
+
+    def set_setting(self, key, value):
+        self._req('POST', '/bk_settings', {'on_conflict': 'key'}, {'key': key, 'value': value, 'updated_at': utcnow().isoformat()}, 'resolution=merge-duplicates,return=minimal')
 
     def review(self, day, token, decision):
         return self.rpc('bk_review', p_day=day, p_token=token, p_decision=decision)

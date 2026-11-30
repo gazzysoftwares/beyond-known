@@ -138,6 +138,23 @@ token per draft, so double taps, Telegram retries and old buttons change nothing
 token (it answers the tap in the webhook response). Fail closed: if a draft can't be sent, it is
 marked failed and can never be approved; unanswered drafts expire after `REVIEW_HOURS`.
 
+### Instagram (free, Standard Access)
+
+1. The Instagram account must be **professional** (Business or Creator). No Facebook Page is needed.
+2. https://developers.facebook.com/apps → **Create app** → use case **Other** → type **Business**.
+3. Add the **Instagram** product → **API setup with Instagram business login** → **Generate token** next
+   to your account (log in to Instagram). Dashboard tokens are long-lived (60 days). Posting only to
+   your own account needs Standard Access, not App Review.
+4. Put the token in your local `.env` as `IG_ACCESS_TOKEN=` (or `gh secret set IG_ACCESS_TOKEN`).
+5. `IG_API_VERSION` is set to `v27.0`. Run the workflow with `mode: check`: the report shows your
+   Instagram `user_id`, username and publishing limit; store it with
+   `gh variable set IG_USER_ID --body <user_id>`.
+6. Set `AUTO_PUBLISH=true`. Only drafts you approve in Telegram are posted.
+
+The token is renewed automatically every 7 days (`IG_TOKEN_REFRESH_DAYS`) and the renewed copy is kept in
+`bk_settings` (service role only). Replacing the `IG_ACCESS_TOKEN` secret always takes precedence. If
+renewal keeps failing, the bot warns you on Telegram 10 days before expiry.
+
 ## 4. Idempotency, locking and recovery
 
 - `bk_claim_job` inserts or takes over the day's row atomically with a 30-minute lease, longer

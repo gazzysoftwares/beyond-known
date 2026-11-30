@@ -1,5 +1,5 @@
 from __future__ import annotations
-import argparse, datetime as dt, email.utils, json, logging, math, os, re, secrets, shutil, subprocess, time, uuid
+import argparse, datetime as dt, email.utils, hashlib, json, logging, math, os, re, secrets, shutil, subprocess, time, uuid
 from pathlib import Path
 from urllib.parse import urlparse, quote
 from zoneinfo import ZoneInfo
@@ -459,10 +459,41 @@ def caption(p):
             + (f". Licence: {img['license_url']}" if img.get('license_url') else '')) if img.get('credit') else ''
     return p['caption']+'\n\nSources:\n'+'\n'.join(s['url'] for s in p['sources'])+credit+'\n\n'+' '.join(p['hashtags'])
 
+
 def ig_configured(): return bool(env('IG_USER_ID') and env('IG_ACCESS_TOKEN') and env('IG_API_VERSION'))
 
+def sync_ig_token(st):
+    """Instagram tokens live 60 days. Use the newest one (a renewed copy kept in bk_settings, unless the
+    IG_ACCESS_TOKEN secret was replaced since) and renew it every IG_TOKEN_REFRESH_DAYS. Warns on
+    Telegram when renewal keeps failing near expiry. Never logs the token."""
+    secret=env('IG_ACCESS_TOKEN')
+    if not secret: return
+    source=hashlib.sha256(secret.encode()).hexdigest()[:16]
+    row=st.get_setting('ig_token');now_utc=state_store.utcnow()
+    try: data=json.loads(row['value']) if row else {}
+    except ValueError: data={}
+    if data.get('source')!=source:  # first run, or the GitHub secret was replaced: the secret wins
+        data={'source':source,'token':secret,'renewed_at':now_utc.isoformat(),'expires_at':(now_utc+dt.timedelta(days=60)).isoformat(),'first_seen':now_utc.isoformat()}
+        st.set_setting('ig_token',json.dumps(data))
+    RUN['ig_token']=data['token']
+    renewed=dt.datetime.fromisoformat(data['renewed_at']);expires=dt.datetime.fromisoformat(data['expires_at'])
+    due=now_utc-renewed>=dt.timedelta(days=limit('IG_TOKEN_REFRESH_DAYS',7)) or (now_utc-dt.datetime.fromisoformat(data['first_seen'])>=dt.timedelta(hours=25) and data.get('renewals',0)==0)
+    if not due: return
+    try:
+        r=requests.get('https://graph.instagram.com/refresh_access_token',params={'grant_type':'ig_refresh_token','access_token':data['token']},timeout=30)
+        body=r.json() if r.content else {}
+        if not r.ok or not body.get('access_token'): raise RuntimeError(f'HTTP {r.status_code}')
+        data.update(token=body['access_token'],renewed_at=now_utc.isoformat(),renewals=data.get('renewals',0)+1,
+                    expires_at=(now_utc+dt.timedelta(seconds=int(body.get('expires_in') or 5184000))).isoformat())
+        st.set_setting('ig_token',json.dumps(data));RUN['ig_token']=data['token']
+        LOG.info('Instagram token renewed; valid until %s',data['expires_at'][:10])
+    except Exception as e:
+        left=(expires-now_utc).days
+        LOG.warning('Instagram token renewal failed (%s); about %s days left',type(e).__name__ if not isinstance(e,RuntimeError) else e,left)
+        if left<=10: review.notify(f'⚠️ Instagram token renewal failed; it expires in about {left} days. Generate a new token in the Meta app dashboard and update the IG_ACCESS_TOKEN secret.')
+
 def ig(method,path,params):
-    ver=env('IG_API_VERSION');token=env('IG_ACCESS_TOKEN')
+    ver=env('IG_API_VERSION');token=RUN.get('ig_token') or env('IG_ACCESS_TOKEN')
     if not re.fullmatch(r'v\d+\.\d+',ver) or not token: raise RuntimeError('Configure Instagram API version and access token')
     r=requests.request(method,f'https://graph.instagram.com/{ver}/{path}',headers={'Authorization':'Bearer '+token},timeout=40,**({'params':params} if method=='GET' else {'data':params}))
     if not r.ok: raise RuntimeError(f'Instagram HTTP {r.status_code}; inspect Meta app permissions and media settings')
@@ -720,6 +751,8 @@ def daily(force_format=None):
         reviewing=review_mode()
         host=media_host.open_media() if enabled('AUTO_PUBLISH') or reviewing else None
         if ig_configured():
+            try: sync_ig_token(st)
+            except Exception as e: LOG.warning('Instagram token check failed: %s',type(e).__name__)
             try: reconcile(st)
             except Exception as e: LOG.error('Reconciliation failed: %s',e)
         if host:
@@ -786,7 +819,7 @@ def daily(force_format=None):
             LOG.removeHandler(buf);st.add_events(buf.events)
         except Exception as e: LOG.warning('Could not persist run summary: %s',e)
         finally:
-            LOG.removeHandler(buf);RUN.update(deadline=None,store=None);st.close()
+            LOG.removeHandler(buf);RUN.update(deadline=None,store=None,ig_token=None);st.close()
 
 def check(fmt, media_roundtrip=False, ai_ping=False):
     """Validate configuration, database schema and quotas without generating or publishing anything."""
@@ -821,7 +854,19 @@ def check(fmt, media_roundtrip=False, ai_ping=False):
             finally: RUN['store']=None
             report['ai_ping']='ok' if reply.get('ok') is True else f'unexpected reply: {str(reply)[:80]}'
             if RUN.get('ai_model'): report['ai']['model']=RUN.pop('ai_model')
-        if ig_configured(): report['instagram_user']=ig('GET',env('IG_USER_ID'),{'fields':'username'}).get('username')
+        if env('IG_ACCESS_TOKEN') and re.fullmatch(r'v\d+\.\d+',env('IG_API_VERSION')):
+            sync_ig_token(st)
+            me=ig('GET','me',{'fields':'user_id,username,account_type'})
+            me=(me.get('data') or [me])[0] if isinstance(me.get('data'),list) else me
+            report['instagram']={'username':me.get('username'),'user_id':str(me.get('user_id','')),'account_type':me.get('account_type'),
+                                 'matches_IG_USER_ID':str(me.get('user_id',''))==env('IG_USER_ID')}
+            tok=json.loads((st.get_setting('ig_token') or {}).get('value','{}'))
+            report['instagram']['token_valid_until']=tok.get('expires_at','')[:10]
+            try:
+                lim=ig('GET',str(me.get('user_id'))+'/content_publishing_limit',{'fields':'quota_usage,config'}).get('data',[{}])[0]
+                report['instagram']['publishing_limit']={'used':lim.get('quota_usage'),'total':(lim.get('config') or {}).get('quota_total')}
+            except Exception as e: report['instagram']['publishing_limit']=f'unavailable ({e})'
+            RUN['ig_token']=None
     finally: st.close()
     print(json.dumps(report,indent=2,default=str))
 
