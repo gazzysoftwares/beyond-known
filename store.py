@@ -7,8 +7,8 @@ from __future__ import annotations
 import datetime as dt, json, os, sqlite3, time
 from pathlib import Path
 
-SCHEMA_VERSION = 1  # Supabase migration version this code expects (supabase/migrations)
-FINAL = ('draft', 'publishing', 'published')
+SCHEMA_VERSION = 2  # Supabase migration version this code expects (supabase/migrations)
+TOPIC_STATUSES = ('published', 'publishing', 'draft', 'approved', 'rejected')  # topics not to repeat
 
 
 def _env(name, default=''): return (os.getenv(name) or default).strip()
@@ -47,8 +47,14 @@ SQLITE_MIGRATIONS = [
      "CREATE TABLE IF NOT EXISTS media_objects(id INTEGER PRIMARY KEY AUTOINCREMENT,day TEXT NOT NULL,backend TEXT NOT NULL,object_key TEXT NOT NULL,public_url TEXT NOT NULL,bytes INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'active',created_at TEXT NOT NULL,deleted_at TEXT,UNIQUE(backend,object_key))",
      "CREATE TABLE IF NOT EXISTS analytics(media_id TEXT PRIMARY KEY,day TEXT NOT NULL,metrics TEXT NOT NULL DEFAULT '{}',fetched_at TEXT NOT NULL)",
      "CREATE TABLE IF NOT EXISTS run_events(id INTEGER PRIMARY KEY AUTOINCREMENT,run_id TEXT NOT NULL DEFAULT '',day TEXT,level TEXT NOT NULL,message TEXT NOT NULL,created_at TEXT NOT NULL)"],
+    # 3: Telegram review (mirrors supabase/migrations/20261130100000_review_flow.sql)
+    ["ALTER TABLE jobs ADD COLUMN review_token TEXT NOT NULL DEFAULT ''",
+     "ALTER TABLE jobs ADD COLUMN review_deadline TEXT",
+     "ALTER TABLE jobs ADD COLUMN reviewed_at TEXT",
+     "ALTER TABLE jobs ADD COLUMN media_urls TEXT"],
 ]
-JOB_FIELDS = {'status', 'topic', 'format', 'container', 'media', 'package', 'error', 'lease_expires'}
+JOB_FIELDS = {'status', 'topic', 'format', 'container', 'media', 'package', 'error', 'lease_expires', 'review_token', 'review_deadline', 'media_urls'}
+JSON_FIELDS = ('package', 'media_urls')
 
 
 class SQLiteStore:
@@ -101,7 +107,7 @@ class SQLiteStore:
     def _set(self, fields):
         bad = set(fields) - JOB_FIELDS
         if bad: raise ValueError('Unknown job fields: ' + ', '.join(sorted(bad)))
-        fields = {k: (json.dumps(v, ensure_ascii=False) if k == 'package' and v is not None else v) for k, v in fields.items()}
+        fields = {k: (json.dumps(v, ensure_ascii=False) if k in JSON_FIELDS and v is not None else v) for k, v in fields.items()}
         fields['updated_at'] = utcnow().isoformat()
         return ','.join(f'{k}=?' for k in fields), list(fields.values())
 
@@ -117,15 +123,39 @@ class SQLiteStore:
         if run_id is not None: where += ' AND run_id=?'; args.append(run_id)
         return self.db.execute(f'UPDATE jobs SET {sql} WHERE {where}', (*values, *args)).rowcount == 1
 
+    @staticmethod
+    def _job(r):
+        d = dict(r)
+        for k in JSON_FIELDS:
+            if isinstance(d.get(k), str) and d[k]:
+                try: d[k] = json.loads(d[k])
+                except ValueError: pass
+        return d
+
     def jobs_with_status(self, status):
-        return [dict(r) for r in self.db.execute('SELECT * FROM jobs WHERE status=? ORDER BY day', (status,))]
+        return [self._job(r) for r in self.db.execute('SELECT * FROM jobs WHERE status=? ORDER BY day', (status,))]
 
     def get_job(self, day):
         r = self.db.execute('SELECT * FROM jobs WHERE day=?', (day,)).fetchone()
-        return dict(r) if r else None
+        return self._job(r) if r else None
 
     def recent_topics(self, limit=30):
-        return [r[0] for r in self.db.execute("SELECT topic FROM jobs WHERE status IN ('published','draft','publishing') AND topic<>'' ORDER BY day DESC LIMIT ?", (limit,))]
+        marks = ','.join('?' * len(TOPIC_STATUSES))
+        return [r[0] for r in self.db.execute(f"SELECT topic FROM jobs WHERE status IN ({marks}) AND topic<>'' ORDER BY day DESC LIMIT ?", (*TOPIC_STATUSES, limit))]
+
+    def review(self, day, token, decision):
+        """Same contract as the bk_review RPC (used by tests and local runs)."""
+        if decision not in ('approved', 'rejected') or not token: return 'invalid'
+        cur = self.db.execute("UPDATE jobs SET status=?,reviewed_at=? WHERE day=? AND status='draft' AND review_token=? AND (review_deadline IS NULL OR review_deadline>?)",
+                              (decision, utcnow().isoformat(), day, token, utcnow().isoformat()))
+        if cur.rowcount == 1: return 'ok'
+        row = self.db.execute('SELECT status FROM jobs WHERE day=?', (day,)).fetchone()
+        return row[0] if row else 'not_found'
+
+    def begin_publish(self, day, run_id, lease_seconds):
+        cur = self.db.execute("UPDATE jobs SET run_id=?,lease_expires=?,error='',updated_at=? WHERE day=? AND status='approved' AND (lease_expires IS NULL OR lease_expires<?) AND (review_deadline IS NULL OR review_deadline>?)",
+                              (run_id, time.time() + lease_seconds, utcnow().isoformat(), day, time.time(), utcnow().isoformat()))
+        return cur.rowcount == 1
 
     def published_since(self, day):
         return [dict(r) for r in self.db.execute("SELECT day,media FROM jobs WHERE status='published' AND day>=? ORDER BY day", (day,))]
@@ -252,8 +282,14 @@ class SupabaseStore:
         return rows[0] if rows else None
 
     def recent_topics(self, limit=30):
-        rows = self._req('GET', '/bk_jobs', {'select': 'topic', 'status': 'in.(published,draft,publishing)', 'topic': 'neq.', 'order': 'day.desc', 'limit': str(limit)})
+        rows = self._req('GET', '/bk_jobs', {'select': 'topic', 'status': 'in.(' + ','.join(TOPIC_STATUSES) + ')', 'topic': 'neq.', 'order': 'day.desc', 'limit': str(limit)})
         return [r['topic'] for r in rows]
+
+    def review(self, day, token, decision):
+        return self.rpc('bk_review', p_day=day, p_token=token, p_decision=decision)
+
+    def begin_publish(self, day, run_id, lease_seconds):
+        return self.rpc('bk_begin_publish', p_day=day, p_run_id=run_id, p_lease_seconds=lease_seconds) is True
 
     def published_since(self, day):
         return self._req('GET', '/bk_jobs', {'select': 'day,media', 'status': 'eq.published', 'day': 'gte.' + day, 'order': 'day.asc'})

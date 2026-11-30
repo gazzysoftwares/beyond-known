@@ -2,24 +2,29 @@ name: Daily post
 
 on:
   schedule:
-    # 13:23 UTC = 18:53 Asia/Kolkata. Scheduled runs are often delayed at busy times (especially
-    # the top of the hour), so it starts ahead of the 19:30 target and off the hour.
+    # Every run: publish approved drafts, expire stale ones, then make today's draft if none exists.
+    # 07:23 UTC = 12:53 IST: today's draft is made and sent to Telegram for review.
+    - cron: '23 7 * * *'
+    # 13:23 UTC = 18:53 IST: posts the draft if it was approved (or makes it, if the first run was dropped).
     - cron: '23 13 * * *'
-    # Backup at 15:47 UTC (21:17 IST): if GitHub dropped or badly delayed the first run, this one does
-    # the day's work; if the day is already done it exits in seconds (the database lock prevents doubles).
+    # 15:47 UTC = 21:17 IST: backup; posts a late approval. A run with nothing to do exits in seconds.
     - cron: '47 15 * * *'
   workflow_dispatch:
     inputs:
       mode:
         description: 'sources = list channels/posts found (no AI, no DB); check = config/DB/quotas; check-media = + storage probe; check-ai = + one AI request; run = full daily run'
         type: choice
-        options: [check, check-media, check-ai, run, sources]
+        options: [check, check-media, check-ai, run, sources, telegram-setup]
         default: check
       format:
         description: 'Content format override'
         type: choice
         options: [auto, carousel, reel]
         default: auto
+      day:
+        description: 'Test only: run for this day (YYYY-MM-DD, e.g. 2000-01-01) instead of today'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -42,6 +47,8 @@ jobs:
       CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
       S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
       S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
       # Non-secret configuration (… -> Variables). Unset variables fall back to code defaults.
       SUPABASE_URL: ${{ vars.SUPABASE_URL }}
       SUPABASE_BUCKET: ${{ vars.SUPABASE_BUCKET }}
@@ -75,6 +82,11 @@ jobs:
       DB_MAX_BYTES: ${{ vars.DB_MAX_BYTES }}
       RUN_DEADLINE_MINUTES: '16'
       TELEGRAM_FOLDERS: ${{ vars.TELEGRAM_FOLDERS }}
+      TELEGRAM_ADMIN_CHAT_ID: ${{ vars.TELEGRAM_ADMIN_CHAT_ID }}
+      REQUIRE_APPROVAL: ${{ vars.REQUIRE_APPROVAL }}
+      REVIEW_HOURS: ${{ vars.REVIEW_HOURS }}
+      IMAGES: ${{ vars.IMAGES }}
+      RUN_DAY: ${{ github.event_name != 'schedule' && inputs.day || '' }}
       MODE: ${{ github.event_name == 'schedule' && 'run' || inputs.mode }}
       FORMAT: ${{ github.event_name == 'schedule' && 'auto' || inputs.format }}
     steps:
@@ -84,6 +96,8 @@ jobs:
             main.py
             store.py
             media.py
+            review.py
+            images.py
             editorial.md
             requirements.txt
           sparse-checkout-cone-mode: false
@@ -114,6 +128,7 @@ jobs:
             check-media) python main.py check $fmt --media ;;
             check-ai) python main.py check $fmt --ai ;;
             sources) python main.py sources --summary ;;
+            telegram-setup) python main.py telegram-setup ;;
             *) python main.py check $fmt ;;
           esac
 
@@ -129,7 +144,8 @@ jobs:
   # GitHub can switch off scheduled workflows after 60 days without repository activity. Re-enabling
   # the workflow through the API on each scheduled run keeps the schedule alive without commits.
   keepalive:
-    if: github.event_name == 'schedule'
+    # Once a day is enough (each job is billed at least a minute).
+    if: github.event_name == 'schedule' && github.event.schedule == '23 7 * * *'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
