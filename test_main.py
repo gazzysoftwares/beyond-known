@@ -12,7 +12,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(main.folder_html(html)[0],['scihubAI','NewsChan','OtherChannel'])
         self.assertEqual(main.folder_slug('https://t.me/addlist/_8va_5Kar1I5NDgx'),'_8va_5Kar1I5NDgx')
         main._FOLDERS.clear()
-        with patch.dict('os.environ',{'PRIMARY_CHANNEL':'@scihubAI','TELEGRAM_CHANNELS':'','TELEGRAM_FOLDERS':'https://t.me/addlist/abcd1'}), patch.object(main,'get',return_value=html):
+        with patch.dict('os.environ',{'PRIMARY_CHANNEL':'@scihubAI','TELEGRAM_CHANNELS':'@themindsetinmaking','TELEGRAM_FOLDERS':'https://t.me/addlist/abcd1'}), patch.object(main,'get',return_value=html):
             self.assertEqual(main.channels(),['scihubAI','themindsetinmaking','NewsChan','OtherChannel'])
         main._FOLDERS.clear()
     def test_telegram(self):

@@ -69,7 +69,7 @@ Repository → Settings → Secrets and variables → Actions.
 | `AI_BASE_URL`, `AI_MODEL` | `https://api.groq.com/openai/v1`, `openai/gpt-oss-120b` (already set; key in the `AI_API_KEY` secret) |
 | `AUTO_PUBLISH` | `false` until you have reviewed several drafts |
 | `IG_USER_ID`, `IG_API_VERSION` | from your Meta app |
-| `TELEGRAM_FOLDERS` | `https://t.me/addlist/<slug>` (comma-separated): all public channels in the folder become lead sources (already set) |
+| `TELEGRAM_CHANNELS` | optional – empty = built-in 17 channels (@scihubAI, @themindsetinmaking and the 15 channels of the "Tech" folder). `TELEGRAM_FOLDERS` accepts `t.me/addlist/…` links, but Telegram's public folder page doesn't list its channels, so list @usernames instead |
 | `CONTENT_FORMAT`, `TIMEZONE`, `PRIMARY_CHANNEL`, `TELEGRAM_CHANNELS`, `RSS_FEEDS`, `MIN_BRAND_FIT` | optional overrides |
 | `MEDIA_BACKEND` (`supabase`/`cloudinary`/`s3`), `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `S3_*` | optional |
 | `GEMINI_DAILY_REQUEST_LIMIT`, `IG_DAILY_PUBLISH_LIMIT`, `ACTIONS_MONTHLY_MINUTES_BUDGET`, `STORAGE_MAX_BYTES`, `DB_MAX_BYTES` | optional guard overrides |
