@@ -25,8 +25,16 @@ Deno.serve(async (req) => {
   }
   let update: any;
   try { update = await req.json(); } catch { return new Response("ok"); }
+  const msg = update?.message;
+  if (msg?.chat?.type === "private" && msg.chat.id) {
+    // Lets the bot owner find the ID to set as TELEGRAM_ADMIN_CHAT_ID. Reveals only the sender's own ID.
+    const admin = String(msg.chat.id) === (Deno.env.get("TELEGRAM_ADMIN_CHAT_ID") ?? "x");
+    return json({ method: "sendMessage", chat_id: msg.chat.id,
+      text: `👋 Beyond Known review bot. Your Telegram ID: ${msg.chat.id}` +
+        (admin ? "\n✅ You are the approver: daily drafts arrive here." : "\nSend this ID to whoever runs Beyond Known to become the approver.") });
+  }
   const cq = update?.callback_query;
-  if (!cq?.id) return new Response("ok"); // ignore everything except button taps
+  if (!cq?.id) return new Response("ok"); // ignore everything else
 
   if (String(cq.from?.id ?? "") !== (Deno.env.get("TELEGRAM_ADMIN_CHAT_ID") ?? "x")) {
     return answer(cq.id, "Only the Beyond Known admin can review drafts.");
