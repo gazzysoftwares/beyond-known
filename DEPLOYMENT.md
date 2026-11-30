@@ -10,7 +10,8 @@ GitHub Actions (cron 13:23 UTC + manual dispatch, 20-min timeout, one run at a t
        ├─ Supabase Postgres (Data API, secret key)    jobs · runs · quota_usage · media_objects · analytics · run_events
        │    ├─ bk_claim_job()    atomic per-day lease lock (no double runs)
        │    └─ bk_consume_quota() atomic free-tier counters
-       ├─ Telegram public previews + RSS → Gemini draft → Gemini fact-check
+       ├─ Telegram public previews (leads) + 13 science RSS feeds (evidence, ranked so stories covered by several sites come first)
+       ├─ AI draft (Gemini free tier → Groq fallback) → needs ≥2 different source sites → one repair try → AI fact-check
        ├─ Pillow slides / FFmpeg reel
        ├─ Supabase Storage (public bucket, temporary)  →  Instagram containers → media_publish
        └─ delete temporary media · fetch post insights · persist the run log
@@ -65,6 +66,7 @@ Repository → Settings → Secrets and variables → Actions.
 | `SUPABASE_URL` | `https://zojfhctgxhfeogpnzihk.supabase.co` (already set) |
 | `GEMINI_MODEL` | optional – empty = auto-select the newest stable Flash model the key can use |
 | `AI_PROVIDER`, `AI_BASE_URL`, `AI_MODEL` | optional OpenAI-compatible fallback (e.g. Groq or OpenRouter free tiers; key in the `AI_API_KEY` secret) |
+| `AI_BASE_URL`, `AI_MODEL` | `https://api.groq.com/openai/v1`, `openai/gpt-oss-120b` (already set; key in the `AI_API_KEY` secret) |
 | `AUTO_PUBLISH` | `false` until you have reviewed several drafts |
 | `IG_USER_ID`, `IG_API_VERSION` | from your Meta app |
 | `TELEGRAM_FOLDERS` | `https://t.me/addlist/<slug>` (comma-separated): all public channels in the folder become lead sources (already set) |
