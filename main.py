@@ -28,7 +28,7 @@ def take_quota(st, resource, amount, cap, period):
 # The two original channels plus the 15 public channels of the 'Tech' folder (t.me/addlist/_8va_5Kar1I5NDgx);
 # Telegram doesn't publish folder members on the web, so they are listed here.
 DEFAULT_CHANNELS='@scihubAI,@themindsetinmaking,@ctinow,@thehackernews,@prompt,@aiindi,@techleakszone,@PentestingNews,@itsfoss_official,@durov,@perplexity,@Cyber_Security_Channel,@computer_science_and_programming,@agamtechtricks,@iamalexfalcon,@Artificial_intelligence_in,@TechnologyBoxs'
-DEFAULT_FEEDS=','.join(['https://www.nasa.gov/news-release/feed/','https://www.technologyreview.com/topic/artificial-intelligence/feed/','https://www.esa.int/rssfeed/Our_Activities/Space_Science','https://www.sciencedaily.com/rss/top/science.xml','https://www.quantamagazine.org/feed/',
+DEFAULT_FEEDS=','.join(['https://www.nasa.gov/news-release/feed/','https://www.technologyreview.com/topic/artificial-intelligence/feed/','https://www.sciencedaily.com/rss/top/science.xml','https://www.quantamagazine.org/feed/',
     # Overlapping general-science outlets, so one story is usually reported by two independent sites
     'https://phys.org/rss-feed/','https://www.sciencenews.org/feed','https://www.newscientist.com/feed/home/','https://www.space.com/feeds.xml','https://www.livescience.com/feeds.xml','https://www.nature.com/nature.rss','https://www.scientificamerican.com/platform/syndication/rss/',
     # Technology and AI (matches the Tech-folder Telegram channels)

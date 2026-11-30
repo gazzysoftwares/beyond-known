@@ -10,7 +10,7 @@ GitHub Actions (cron 13:23 UTC + manual dispatch, 20-min timeout, one run at a t
        ├─ Supabase Postgres (Data API, secret key)    jobs · runs · quota_usage · media_objects · analytics · run_events
        │    ├─ bk_claim_job()    atomic per-day lease lock (no double runs)
        │    └─ bk_consume_quota() atomic free-tier counters
-       ├─ Telegram public previews of 17 channels (leads) + 24 science / tech / cybersecurity RSS feeds
+       ├─ Telegram public previews of 17 channels (leads) + 23 science / tech / cybersecurity RSS feeds
        │    (evidence, ranked so stories covered by several sites come first)
        ├─ Instagram results per niche → a niche scoring ≥1.5× the account average ("viral") is kept going
        ├─ AI draft (Gemini free tier → Groq fallback) → needs ≥2 different source sites → one repair try → AI fact-check
