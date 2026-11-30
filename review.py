@@ -100,6 +100,8 @@ def setup(function_url):
         chats = {}
         updates = call('getUpdates', {'timeout': '0'})
         out['updates_received'] = len(updates)
+        info = call('getWebhookInfo')
+        out['webhook_after_delete'] = {'url_set': bool(info.get('url')), 'pending': info.get('pending_update_count')}
         for u in updates:
             m = u.get('message') or u.get('my_chat_member') or (u.get('callback_query') or {}).get('message') or {}
             c = m.get('chat') or {}
