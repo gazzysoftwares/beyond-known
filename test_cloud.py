@@ -303,6 +303,14 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(p['evidence_ids'],[0,2]); self.assertEqual(ai.call_count,3)
         self.assertEqual(ai.call_args_list[0][0][1]['evidence'][2]['source'],'b.example')
 
+    def test_second_site_added_when_ai_picks_one_site(self):
+        ev=[{'url':'https://a.example/1','text':'Earliest black holes detected in young universe — x'},
+            {'url':'https://a.example/2','text':'Black holes grew fast in the young universe — x'},
+            {'url':'https://b.example/3','text':'Bees learn puzzles — x'},
+            {'url':'https://c.example/4','text':'Webb finds earliest black holes ever seen — x'}]
+        self.assertEqual(main.add_second_site({'topic':'Earliest black holes','evidence_ids':[0,1]},ev)['evidence_ids'],[0,1,3])
+        self.assertEqual(main.add_second_site({'evidence_ids':[0,3]},ev)['evidence_ids'],[0,3])
+
     def test_small_context_providers_get_compact_input(self):
         evidence = [{'kind': 'evidence', 'url': f'https://s{i}.example/a', 'text': 'x' * 3000} for i in range(60)]
         seen = {}

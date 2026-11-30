@@ -263,12 +263,13 @@ def ai_call(provider, prompt, data):
     body={'model':model,'temperature':0.2,'response_format':{'type':'json_object'},
         'messages':[{'role':'system','content':system+'\nRespond with a single JSON object only.'},{'role':'user','content':user}]}
     if 'gpt-oss' in model: body['reasoning_effort']='low'  # reasoning tokens count toward Groq's per-minute token limit
-    for attempt in range(2):  # per-minute token limits (Groq free: 8K TPM) clear within a minute
+    for attempt in range(3):  # per-minute token limits (Groq free: 8K TPM) clear within a minute
         r=requests.post(url,headers={'Authorization':'Bearer '+key,'Content-Type':'application/json','Accept':'application/json'},json=body,timeout=timeout)
-        if r.status_code!=429 or attempt: break
-        try: wait=float(r.headers.get('retry-after') or 20)
-        except ValueError: wait=20
-        if wait>60 or wait>time_left()-60: break
+        if r.status_code!=429 or attempt==2: break
+        try: wait=float(r.headers.get('retry-after') or 0)
+        except ValueError: wait=0
+        wait=max(wait,25*(attempt+1))  # Retry-After is often a few seconds although the token window needs longer
+        if wait>65 or wait>time_left()-60: break
         LOG.info('%s rate limited; retrying in %.0fs',provider,wait); time.sleep(wait)
     if not r.ok: raise AIHTTPError(f'{provider} HTTP {r.status_code}: {r.text[:160]}')
     return parse_json(r.json()['choices'][0]['message']['content'])
@@ -301,6 +302,19 @@ def validate(p, evidence):
     if len(set(t.lower() for t in tags))!=len(tags): raise ValueError('Duplicate hashtags')
     return p
 
+def add_second_site(p,evidence):
+    """If every chosen source is from one website, add the most similar story from another website.
+    The fact-check step still has to confirm it reports the same thing."""
+    ids=p.get('evidence_ids') if isinstance(p,dict) else None
+    if not isinstance(ids,list) or not ids or not all(isinstance(i,int) and 0<=i<len(evidence) for i in ids): return p
+    doms={domain(evidence[i]['url']) for i in ids}
+    if len(doms)>1: return p
+    want=set().union(*(keywords(evidence[i]['text']) for i in ids))|keywords(str(p.get('topic','')))
+    best=max(((len(want&keywords(e['text'])),n) for n,e in enumerate(evidence) if domain(e['url']) not in doms),default=(0,None))
+    if best[0]<2: return p
+    LOG.info('Added evidence %s from %s as the second site',best[1],domain(evidence[best[1]]['url']))
+    return dict(p,evidence_ids=ids+[best[1]])
+
 def editorial(telegram,evidence,history):
     if len(evidence)<2: raise ValueError('Insufficient current evidence')
     primary=channels()[0].lower()
@@ -312,6 +326,7 @@ def editorial(telegram,evidence,history):
         if isinstance(d,dict): LOG.info('Draft: %r (brand fit %s, sources %s)%s',str(d.get('topic',''))[:90],d.get('brand_fit'),d.get('evidence_ids'),
                                         ' skip: '+str(d.get('reason',''))[:300] if d.get('skip') is True else '')
     note(p)
+    p=add_second_site(p,evidence)
     try: p=validate(p,evidence)
     except ValueError as e:
         if str(e) in ('Editorial skip','Brand fit below threshold'): raise
