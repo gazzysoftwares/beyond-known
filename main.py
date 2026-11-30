@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 import requests
 from bs4 import BeautifulSoup
 from dotenv import load_dotenv
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 import store as state_store, media as media_host, review, images
 
 ROOT = Path(__file__).resolve().parent
@@ -335,7 +335,7 @@ def editorial(telegram,evidence,history,perf=None):
     # Gemini gets full excerpts; a fallback (Groq free: 8K tokens/min, answer included) gets a short
     # version of the SAME list in the same order, so evidence ids mean the same thing in both.
     big=(ai_providers() or [''])[0]=='gemini'
-    evidence=compact(evidence,limit('AI_MAX_EVIDENCE',55 if big else 20),limit('AI_EXCERPT_CHARS',2000 if big else 400))
+    evidence=compact(evidence,limit('AI_MAX_EVIDENCE',40 if big else 20),limit('AI_EXCERPT_CHARS',1200 if big else 400))
     full_tg=compact(telegram,limit('AI_MAX_LEADS',60 if big else 10),limit('AI_LEAD_CHARS',1800 if big else 300))
     ev=lambda items:[dict(e,id=i,source=domain(e['url'])) for i,e in enumerate(items)]
     small_ev=ev(compact(evidence,20,400));small_tg=compact(full_tg,10,300)
@@ -400,7 +400,8 @@ def cover(photo,w,h):
     im=photo.resize((max(w,round(photo.width*scale)),max(h,round(photo.height*scale))),Image.LANCZOS)
     left,top=(im.width-w)//2,(im.height-h)//2;im=im.crop((left,top,left+w,top+h))
     shade=Image.new('L',(1,h))
-    for yy in range(h): shade.putpixel((0,yy),int(110+130*(yy/h)**1.2))  # darker towards the text
+    for yy in range(h): shade.putpixel((0,yy),int(150+100*(yy/h)**1.1))  # darker towards the text
+    im=ImageEnhance.Color(im.filter(ImageFilter.GaussianBlur(1.5))).enhance(0.75)  # calmer texture behind text
     return Image.composite(Image.new('RGB',(w,h),BG),im,shade.resize((w,h)))
 
 def render_slide(s,p,i,n,path,reel=False,photo=None):
@@ -425,7 +426,7 @@ def render_slide(s,p,i,n,path,reel=False,photo=None):
     text_fit(d,p['category'].upper(),78,y+130,450,100,'mono',26,20,LIME)
     d.rectangle((78,y+405,154,y+414),fill=LIME)
     text_fit(d,s['heading'],76,y+455,925,330,'headline',94 if i==0 else 75,45,IVORY)
-    text_fit(d,s['body'],78,y+810,915,245,'body',43,29,MUTED)
+    text_fit(d,s['body'],78,y+810,915,245,'body',43,29,'#E2E4DE' if hero else MUTED)
     d.line((76,bottom-48,1004,bottom-48),fill='#333940',width=2)
     d.text((76,bottom-22),'CURIOSITY WITHOUT LIMITS.',font=font(22,'mono'),fill=LIME)
     d.text((1004,bottom-22), 'NEXT  →' if i<n-1 and not reel else 'BEYOND KNOWN',font=font(20,'mono'),fill=MUTED,anchor='ra')

@@ -1,12 +1,14 @@
 # Deploying Beyond Known for free (GitHub Actions + Supabase)
 
-No VPS, no credit card, no paid plan, and no polling process. Once a day a GitHub Actions job starts,
-does its work in under 20 minutes, writes all state to Supabase, deletes its temporary media, and exits.
+No VPS, no credit card, no paid plan, and no polling process. Three short GitHub Actions runs a day
+make a draft, send it to you on Telegram for approval, post what you approved, write all state to
+Supabase, delete temporary media, and exit.
 
 ```
-GitHub Actions (cron 13:23 UTC + manual dispatch, 20-min timeout, one run at a time)
+GitHub Actions (cron 07:23 / 13:23 / 15:47 UTC + manual dispatch, 20-min timeout, one run at a time)
   └─ python main.py run
        ├─ preflight: config, fonts, FFmpeg            (before claiming the day, so no attempt is wasted)
+       ├─ publish drafts you APPROVED (exact uploaded files) · expire unanswered drafts (REVIEW_HOURS=36)
        ├─ Supabase Postgres (Data API, secret key)    jobs · runs · quota_usage · media_objects · analytics · run_events
        │    ├─ bk_claim_job()    atomic per-day lease lock (no double runs)
        │    └─ bk_consume_quota() atomic free-tier counters
@@ -14,8 +16,10 @@ GitHub Actions (cron 13:23 UTC + manual dispatch, 20-min timeout, one run at a t
        │    (evidence, ranked so stories covered by several sites come first)
        ├─ Instagram results per niche → a niche scoring ≥1.5× the account average ("viral") is kept going
        ├─ AI draft (Gemini free tier → Groq fallback) → needs ≥2 different source sites → one repair try → AI fact-check
-       ├─ Pillow slides / FFmpeg reel
-       ├─ Supabase Storage (public bucket, temporary)  →  Instagram containers → media_publish
+       ├─ cover photo from Openverse (no key; public domain / CC0 / CC BY only, credited) → Pillow slides / FFmpeg reel
+       ├─ Supabase Storage (public bucket, temporary) → Telegram bot: slides + caption + ✅/❌ buttons
+       │    tap → Supabase Edge Function `telegram-review` (webhook) → bk_review() records the decision
+       ├─ next run: approved → Instagram containers → media_publish
        └─ delete temporary media · fetch post insights · persist the run log
 ```
 
@@ -61,6 +65,8 @@ Repository → Settings → Secrets and variables → Actions.
 | `GEMINI_API_KEY` | **required for `run`** – free tier, no billing: https://aistudio.google.com/apikey (already set) |
 | `AI_API_KEY` | optional – for an OpenAI-compatible provider (`AI_BASE_URL`) |
 | `IG_ACCESS_TOKEN` | only when `AUTO_PUBLISH=true` |
+| `TELEGRAM_BOT_TOKEN` | your review bot's token from @BotFather (turns on approval before posting) |
+| `TELEGRAM_WEBHOOK_SECRET` | shared with the Edge Function so only Telegram can call it (already set) |
 | `CLOUDINARY_API_SECRET` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | only for those media backends |
 
 | Variables (plain text) | Example |
@@ -71,6 +77,8 @@ Repository → Settings → Secrets and variables → Actions.
 | `AI_BASE_URL`, `AI_MODEL` | `https://api.groq.com/openai/v1`, `openai/gpt-oss-120b` (already set; key in the `AI_API_KEY` secret) |
 | `AUTO_PUBLISH` | `false` until you have reviewed several drafts |
 | `IG_USER_ID`, `IG_API_VERSION` | from your Meta app |
+| `TELEGRAM_ADMIN_CHAT_ID` | your Telegram user ID (found by the `telegram-setup` mode); only this account can approve |
+| `REQUIRE_APPROVAL`, `REVIEW_HOURS`, `IMAGES` | optional – `true`, `36`, `true` |
 | `TELEGRAM_CHANNELS` | optional – empty = built-in 16 channels (@scihubAI and the 15 channels of the "Tech" folder). `TELEGRAM_FOLDERS` accepts `t.me/addlist/…` links, but Telegram's public folder page doesn't list its channels, so list @usernames instead |
 | `VIRAL_LIFT`, `PERFORMANCE_DAYS` | optional – `1.5`, `45`: how much better than average a niche must do, over how many days, to be kept going |
 | `CONTENT_FORMAT`, `TIMEZONE`, `PRIMARY_CHANNEL`, `TELEGRAM_CHANNELS`, `RSS_FEEDS`, `MIN_BRAND_FIT` | optional overrides |
@@ -82,13 +90,16 @@ With the GitHub CLI (it prompts for the value, so it never appears in shell hist
 
 ## 3. Workflows
 
-- `.github/workflows/daily.yml`: runs on `cron: '23 13 * * *'` (18:53 IST), a backup `cron: '47 15 * * *'`
-  (21:17 IST, a no-op when the day is already done, otherwise it retries) and on **Run workflow**
-  (manual dispatch) with `mode`:
+- `.github/workflows/daily.yml`: runs at 07:23 UTC (12:53 IST: today's draft is made and sent for
+  review), 13:23 UTC (18:53 IST: posts it if approved) and 15:47 UTC (21:17 IST: backup, posts a late
+  approval). Every run first publishes approved drafts, then makes today's draft if none exists; a run
+  with nothing to do exits in seconds. Also on **Run workflow** (manual dispatch) with `mode`:
   - `sources`: lists the channels (including folder channels) and how many recent posts each has. No AI, no database.
   - `check`: validates the configuration, schema, database size and quotas. Generates nothing.
   - `check-media`: also uploads, verifies and deletes a tiny probe file in the media bucket.
-  - `run`: the full daily job. Drafts (`output/`) are kept as a 3-day artifact for review.
+  - `run`: the full daily job. Drafts (`output/`) are kept as a 3-day artifact for review. The optional
+    `day` input (e.g. `2000-01-01`) runs against a test day instead of today; scheduled runs ignore it.
+  - `telegram-setup`: connects the review bot (see "Telegram review" below).
 - `.github/workflows/ci.yml`: offline unit tests plus a demo carousel/reel render on every push. Needs no secrets.
 
 Speed: sparse checkout, a pip cache, no Playwright/browser download, and FFmpeg/DejaVu are
@@ -109,12 +120,31 @@ and AI (Gemini, Groq) are all hosted, so the daily job runs with your laptop swi
 60-day inactivity rule can't switch the schedule off, and the daily database writes keep the free
 Supabase project from pausing.
 
+### Telegram review (free)
+
+1. In Telegram open **@BotFather** → `/newbot` → pick a name → copy the token.
+2. Store it: `gh secret set TELEGRAM_BOT_TOKEN -R gazzysoftwares/beyond-known` (paste when asked).
+3. Open your new bot and press **Start**.
+4. Run the workflow with `mode: telegram-setup`. The log lists your chat ID; store it:
+   `gh variable set TELEGRAM_ADMIN_CHAT_ID -R gazzysoftwares/beyond-known --body <id>` and
+   `npx supabase secrets set TELEGRAM_ADMIN_CHAT_ID=<id> --project-ref zojfhctgxhfeogpnzihk`.
+5. Run `telegram-setup` again: it points the bot at the Edge Function and sends you a test message.
+
+The Edge Function (`supabase/functions/telegram-review`, deployed with `--no-verify-jwt`) accepts a
+request only with the `X-Telegram-Bot-Api-Secret-Token` header, ignores everyone but
+`TELEGRAM_ADMIN_CHAT_ID`, and records decisions through `bk_review()`: a compare-and-set on a one-time
+token per draft, so double taps, Telegram retries and old buttons change nothing. It needs no bot
+token (it answers the tap in the webhook response). Fail closed: if a draft can't be sent, it is
+marked failed and can never be approved; unanswered drafts expire after `REVIEW_HOURS`.
+
 ## 4. Idempotency, locking and recovery
 
 - `bk_claim_job` inserts or takes over the day's row atomically with a 30-minute lease, longer
   than the job timeout. Every later write is filtered by the owning `run_id`, so a stale run cannot
   overwrite a newer one.
-- `draft`, `publishing` and `published` days are never re-claimed. A `failed` day, or a `running`
+- `draft`, `approved`, `rejected`, `expired`, `publishing` and `published` days are never re-claimed.
+  `bk_begin_publish` gives one run ownership of an approved draft before it is posted; if posting
+  fails before `media_publish`, the draft stays approved and a later run retries. A `failed` day, or a `running`
   day whose lease expired (job killed by the timeout), gets one more attempt (`MAX_ATTEMPTS_PER_DAY=2`).
 - The Instagram container ID is saved (`status=publishing`) **before** `media_publish`. If the job
   dies there, the next run **reconciles** instead of re-posting. It asks Instagram for the container
@@ -129,7 +159,7 @@ Supabase project from pausing.
 |---|---|---|
 | AI requests per day, per provider (Pacific day for Gemini, UTC otherwise) | 20 (a run uses 2–3) | `bk_consume_quota` before every call |
 | Instagram `media_publish` per day | 1 | `bk_consume_quota` + Instagram `content_publishing_limit` |
-| Actions minutes per month | 1,200 (runtime rounded up + 2 min setup) | checked before work starts |
+| Actions minutes per month | 1,200 (runtime rounded up + 2 min setup). Expected use ≈ 330/month: three runs a day plus a once-a-day keepalive job (≈30 min/month, not counted by the guard) | checked before work starts |
 | Active temporary media | 500 MB | checked before upload |
 | Database size | 400 MB | `bk_db_size()` before work starts |
 | Run log retention | 90 days | pruned every run |
@@ -144,6 +174,9 @@ When a guard trips, the run stops with `QuotaExceeded` and resumes automatically
 | Supabase | 500 MB database per project, 1 GB file storage, 5 GB egress, 50 MB max upload, 2 active free projects | Free projects **pause after 1 week of inactivity**; the daily run keeps it active. Over quota → restrictions, not charges. Quotas other than DB size are per organization. The gazzysoftwares organization now has 2 active free projects (its default project + beyond-known), which is the Free-plan cap. Commercial use: not confirmed from the terms. [pricing](https://supabase.com/pricing), [billing](https://supabase.com/docs/guides/platform/billing-on-supabase) |
 | Gemini API | Free tier needs only an AI Studio key, no billing account. Per-model limits are shown only in AI Studio (https://aistudio.google.com/rate-limit) and reset at midnight Pacific | Free-tier content **is used to improve Google products**: don't send confidential data. The terms target business/professional use. **Only paid services may be used when serving users in the EEA, Switzerland or the UK.** [terms](https://aistudio.google.com/docs/terms), [pricing](https://aistudio.google.com/docs/pricing) |
 | Cloudinary (alternative) | 25 credits/month, images ≤10 MB, videos ≤100 MB, no card | Commercial use: not confirmed. [pricing](https://cloudinary.com/pricing) |
+| Supabase Edge Functions | 500,000 invocations/month, 150 s wall clock, 2 s CPU per request, 100 functions on Free | One invocation per button tap. [pricing](https://supabase.com/pricing), [limits](https://supabase.com/docs/guides/functions/limits) |
+| Telegram Bot API | Free | Webhook replies can carry one API call (used to answer the tap). [docs](https://core.telegram.org/bots/api#making-requests-when-getting-updates) |
+| Openverse API | No key needed; measured anonymous limits 100 requests/minute, 1,000/day (response headers, 2026-11-30) | One search per draft. Only `cc0`, `pdm` and `by` licences are requested; the credit goes on the cover slide and in the caption. |
 | Instagram API | 100 API-published posts per rolling 24 h (the carousel section of the same page says 50) | `content_publishing_limit` is checked before every publish. [docs](https://developers.facebook.com/docs/instagram-platform/content-publishing/) |
 | Vercel Hobby / Netlify Free | Optional dashboard hosting only | Vercel Hobby has historically been limited to personal, non-commercial use; the current Hobby page did not state this, so treat it as unconfirmed and check before commercial use. Netlify Free: 300 credits; commercial use and overage behaviour not confirmed. |
 
@@ -152,9 +185,6 @@ When a guard trips, the run stops with `QuotaExceeded` and resumes automatically
 - **Admin dashboard (Vercel/Netlify):** not included. If you build one, read data through a
   server-side function that holds the secret key, or add narrowly scoped RLS policies for an
   authenticated admin user. Never ship `SUPABASE_SECRET_KEY` to the browser.
-- **Telegram admin bot:** this codebase has none (Telegram is only read from public channel previews).
-  If you add one, run it webhook-style, for example as a Supabase Edge Function that calls GitHub's
-  `workflow_dispatch` API, instead of a long-polling process.
 - **Playwright / TTS:** not used. Slides are rendered with Pillow and reels are silent, which keeps
   installs fast.
 

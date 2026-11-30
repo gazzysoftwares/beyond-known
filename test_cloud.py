@@ -433,7 +433,7 @@ class AIProviderTests(unittest.TestCase):
             calls.setdefault('data', data); calls.setdefault('small', small); return {'skip': True}
         with patch.dict(os.environ, {**self.ENV, **self.OPENAI, 'GEMINI_API_KEY': 'k'}), patch.object(main, 'ai', side_effect=fake_ai):
             with self.assertRaises(ValueError): main.editorial([], evidence, [])
-        self.assertEqual((len(calls['data']['evidence']), len(calls['data']['evidence'][0]['text'])), (55, 2000))
+        self.assertEqual((len(calls['data']['evidence']), len(calls['data']['evidence'][0]['text'])), (40, 1200))
         self.assertEqual((len(calls['small']['evidence']), len(calls['small']['evidence'][0]['text'])), (20, 400))
         self.assertEqual([e['url'] for e in calls['small']['evidence']], [e['url'] for e in calls['data']['evidence'][:20]])
 
