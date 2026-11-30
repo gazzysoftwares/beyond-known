@@ -52,7 +52,7 @@ class SQLiteStoreTests(unittest.TestCase):
         self.assertEqual(st.recent_topics(), ['Old topic'])
         self.assertFalse(st.claim('2026-01-01', 'r', 60, 5)['claimed'])  # published days are final
         st.close()
-        st = store.SQLiteStore(self.path); self.assertEqual(st.check_schema(), 2); st.close()  # idempotent
+        st = store.SQLiteStore(self.path); self.assertEqual(st.check_schema(), len(store.SQLITE_MIGRATIONS)); st.close()  # idempotent
 
     def test_claim_lock_and_retry_rules(self):
         st = store.SQLiteStore(self.path)
@@ -232,6 +232,94 @@ class DailyRunTests(unittest.TestCase):
             with patch.object(main, 'ig', return_value={'status_code': 'IN_PROGRESS'}):
                 with self.assertRaises(TimeoutError): main.wait_container('c1')
         finally: main.RUN['deadline'] = None
+
+
+class ReviewFlowTests(unittest.TestCase):
+    job = DailyRunTests.job
+    """Telegram review: nothing posts without an approval, and what is approved is what posts."""
+    TG = {'TELEGRAM_BOT_TOKEN': '123:' + 'A' * 35, 'TELEGRAM_ADMIN_CHAT_ID': '42'}
+    def setUp(self):
+        DailyRunTests.setUp(self)
+        self.tg = patch.dict(os.environ, self.TG); self.tg.start()
+        self.sent = []
+        self.send = patch.object(main.review, 'send_review', side_effect=lambda *a, **k: self.sent.append(a)); self.send.start()
+        self.note = patch.object(main.review, 'notify'); self.note.start()
+    def tearDown(self):
+        self.note.stop(); self.send.stop(); self.tg.stop(); DailyRunTests.tearDown(self)
+    def store(self): return store.open_store(Path(self.dir.name))
+
+    def test_draft_waits_for_approval_then_posts_exact_files(self):
+        ig = FakeIG()
+        with patch.object(main, 'ig', ig): main.daily()
+        j = self.job(); self.assertEqual(j['status'], 'draft'); self.assertEqual(ig.published, [])
+        self.assertEqual(len(self.sent), 1); day, token = self.sent[0][0], self.sent[0][1]
+        self.assertEqual(j['media_urls'], [f'https://media.example/{k}' for k in self.host.uploaded])
+        with patch.object(main, 'ig', ig): main.daily()   # still not approved: nothing posts, no new draft
+        self.assertEqual(ig.published, []); self.assertEqual(len(self.sent), 1)
+        st = self.store()
+        self.assertEqual(st.review(day, 'wrong-token', 'approved'), 'draft')   # forged/old button: no change
+        self.assertEqual(st.review(day, token, 'approved'), 'ok')
+        self.assertEqual(st.review(day, token, 'rejected'), 'approved')        # second tap: no change
+        st.close()
+        with patch.object(main, 'ig', ig): main.daily(); main.daily()
+        self.assertEqual(len(ig.published), 1); self.assertEqual(self.job()['status'], 'published')
+        self.assertEqual(sorted(self.host.deleted), sorted(self.host.uploaded))
+
+    def test_rejected_draft_never_posts(self):
+        ig = FakeIG()
+        with patch.object(main, 'ig', ig): main.daily()
+        st = self.store(); self.assertEqual(st.review(self.sent[0][0], self.sent[0][1], 'rejected'), 'ok'); st.close()
+        with patch.object(main, 'ig', ig): main.daily()
+        self.assertEqual(ig.published, []); self.assertEqual(self.job()['status'], 'rejected')
+
+    def test_unanswered_draft_expires_and_media_is_deleted(self):
+        with patch.dict(os.environ, {'REVIEW_HOURS': '0'}), patch.object(main, 'ig', FakeIG()):
+            main.daily(); main.daily()
+        self.assertEqual(self.job()['status'], 'expired')
+        self.assertEqual(sorted(self.host.deleted), sorted(self.host.uploaded))
+        st = self.store(); self.assertEqual(st.review(self.sent[0][0], self.sent[0][1], 'approved'), 'expired'); st.close()
+
+    def test_telegram_failure_fails_closed(self):
+        self.send.stop(); self.send = patch.object(main.review, 'send_review', side_effect=RuntimeError('Telegram down')); self.send.start()
+        ig = FakeIG()
+        with patch.object(main, 'ig', ig), self.assertRaises(RuntimeError): main.daily()
+        self.assertEqual(self.job()['status'], 'failed'); self.assertEqual(ig.published, [])
+
+    def test_failed_publish_stays_approved_for_retry(self):
+        ig = FakeIG()
+        with patch.object(main, 'ig', ig): main.daily()
+        st = self.store(); st.review(self.sent[0][0], self.sent[0][1], 'approved'); st.close()
+        with patch.object(main, 'create_container', side_effect=RuntimeError('Instagram HTTP 500')), patch.object(main, 'ig', ig): main.daily()
+        j = self.job(); self.assertEqual(j['status'], 'approved'); self.assertIn('HTTP 500', j['error'])
+        with patch.object(main, 'ig', ig): main.daily()
+        self.assertEqual(self.job()['status'], 'published')
+
+
+class ImageTests(unittest.TestCase):
+    def test_only_allowed_licences_and_safe_results(self):
+        results = [{'license': 'by-nd', 'url': 'https://x/1.jpg', 'title': 'Galaxy'},
+                   {'license': 'by', 'url': 'https://x/2.jpg', 'title': 'Portrait of a CEO'},
+                   {'license': 'cc0', 'url': 'https://x/3.jpg', 'title': 'Spiral galaxy ✨', 'creator': 'NASA'}]
+        from PIL import Image as PILImage
+        with patch.object(main.images, 'search', return_value=results), patch.object(main.images, 'download', return_value=PILImage.new('RGB', (1200, 900))) as dl:
+            im, meta = main.images.find('spiral galaxy')
+        self.assertEqual(dl.call_args[0][0], 'https://x/3.jpg')
+        self.assertEqual(meta['credit'], '"Spiral galaxy" by NASA, CC0')
+
+    def test_image_problems_fall_back_to_artwork(self):
+        with patch.object(main.images, 'search', side_effect=main.requests.ConnectionError()):
+            self.assertIsNone(main.images.find('galaxy'))
+        with patch.dict(os.environ, {'IMAGES': 'false'}): self.assertIsNone(main.images.find('galaxy'))
+        self.assertIsNone(main.images.find(''))
+
+    def test_cover_slide_renders_with_photo_and_credit(self):
+        from PIL import Image as PILImage
+        p = dict(json.loads(json.dumps(PACKAGE)), image={'credit': '"Spiral galaxy" by NASA, CC0', 'license_url': 'https://creativecommons.org/publicdomain/zero/1.0/'})
+        with tempfile.TemporaryDirectory() as d:
+            paths = main.render(p, Path(d), 'carousel', PILImage.new('RGB', (1600, 1200), '#3355aa'))
+            self.assertEqual(len(paths), len(p['slides']))
+            first = PILImage.open(paths[0]); self.assertNotEqual(first.getpixel((540, 200)), PILImage.open(paths[1]).getpixel((540, 200)))
+        self.assertIn('Cover image: "Spiral galaxy" by NASA, CC0', main.caption(dict(p, sources=[{'url': 'https://a.example'}])))
 
 
 class MediaTests(unittest.TestCase):
