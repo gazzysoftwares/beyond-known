@@ -5,15 +5,15 @@ import os; os.environ['BK_NO_DOTENV']='1'
 import main
 class Tests(unittest.TestCase):
     def test_channels(self):
-        with patch.dict('os.environ',{'PRIMARY_CHANNEL':'@scihubAI','TELEGRAM_CHANNELS':'@themindsetinmaking,@SciHubAI'}):
-            self.assertEqual(main.channels(),['scihubAI','themindsetinmaking'])
+        with patch.dict('os.environ',{'PRIMARY_CHANNEL':'@scihubAI','TELEGRAM_CHANNELS':'@otherchannel,@SciHubAI'}):
+            self.assertEqual(main.channels(),['scihubAI','otherchannel'])
     def test_folder(self):
         html='<meta property="og:title" content="Science"><a href="https://t.me/scihubAI">x</a><a href="//t.me/s">y</a><a href="tg://resolve?domain=NewsChan">z</a><p>@OtherChannel</p>'
         self.assertEqual(main.folder_html(html)[0],['scihubAI','NewsChan','OtherChannel'])
         self.assertEqual(main.folder_slug('https://t.me/addlist/_8va_5Kar1I5NDgx'),'_8va_5Kar1I5NDgx')
         main._FOLDERS.clear()
-        with patch.dict('os.environ',{'PRIMARY_CHANNEL':'@scihubAI','TELEGRAM_CHANNELS':'@themindsetinmaking','TELEGRAM_FOLDERS':'https://t.me/addlist/abcd1'}), patch.object(main,'get',return_value=html):
-            self.assertEqual(main.channels(),['scihubAI','themindsetinmaking','NewsChan','OtherChannel'])
+        with patch.dict('os.environ',{'PRIMARY_CHANNEL':'@scihubAI','TELEGRAM_CHANNELS':'@otherchannel','TELEGRAM_FOLDERS':'https://t.me/addlist/abcd1'}), patch.object(main,'get',return_value=html):
+            self.assertEqual(main.channels(),['scihubAI','otherchannel','NewsChan','OtherChannel'])
         main._FOLDERS.clear()
     def test_telegram(self):
         stamp=main.now().isoformat()

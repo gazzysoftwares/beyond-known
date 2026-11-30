@@ -10,7 +10,7 @@ GitHub Actions (cron 13:23 UTC + manual dispatch, 20-min timeout, one run at a t
        ├─ Supabase Postgres (Data API, secret key)    jobs · runs · quota_usage · media_objects · analytics · run_events
        │    ├─ bk_claim_job()    atomic per-day lease lock (no double runs)
        │    └─ bk_consume_quota() atomic free-tier counters
-       ├─ Telegram public previews of 17 channels (leads) + 23 science / tech / cybersecurity RSS feeds
+       ├─ Telegram public previews of 16 channels (leads) + 23 science / tech / cybersecurity RSS feeds
        │    (evidence, ranked so stories covered by several sites come first)
        ├─ Instagram results per niche → a niche scoring ≥1.5× the account average ("viral") is kept going
        ├─ AI draft (Gemini free tier → Groq fallback) → needs ≥2 different source sites → one repair try → AI fact-check
@@ -71,7 +71,7 @@ Repository → Settings → Secrets and variables → Actions.
 | `AI_BASE_URL`, `AI_MODEL` | `https://api.groq.com/openai/v1`, `openai/gpt-oss-120b` (already set; key in the `AI_API_KEY` secret) |
 | `AUTO_PUBLISH` | `false` until you have reviewed several drafts |
 | `IG_USER_ID`, `IG_API_VERSION` | from your Meta app |
-| `TELEGRAM_CHANNELS` | optional – empty = built-in 17 channels (@scihubAI, @themindsetinmaking and the 15 channels of the "Tech" folder). `TELEGRAM_FOLDERS` accepts `t.me/addlist/…` links, but Telegram's public folder page doesn't list its channels, so list @usernames instead |
+| `TELEGRAM_CHANNELS` | optional – empty = built-in 16 channels (@scihubAI and the 15 channels of the "Tech" folder). `TELEGRAM_FOLDERS` accepts `t.me/addlist/…` links, but Telegram's public folder page doesn't list its channels, so list @usernames instead |
 | `VIRAL_LIFT`, `PERFORMANCE_DAYS` | optional – `1.5`, `45`: how much better than average a niche must do, over how many days, to be kept going |
 | `CONTENT_FORMAT`, `TIMEZONE`, `PRIMARY_CHANNEL`, `TELEGRAM_CHANNELS`, `RSS_FEEDS`, `MIN_BRAND_FIT` | optional overrides |
 | `MEDIA_BACKEND` (`supabase`/`cloudinary`/`s3`), `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `S3_*` | optional |
@@ -82,7 +82,8 @@ With the GitHub CLI (it prompts for the value, so it never appears in shell hist
 
 ## 3. Workflows
 
-- `.github/workflows/daily.yml`: runs on `cron: '23 13 * * *'` (18:53 IST) and on **Run workflow**
+- `.github/workflows/daily.yml`: runs on `cron: '23 13 * * *'` (18:53 IST), a backup `cron: '47 15 * * *'`
+  (21:17 IST, a no-op when the day is already done, otherwise it retries) and on **Run workflow**
   (manual dispatch) with `mode`:
   - `sources`: lists the channels (including folder channels) and how many recent posts each has. No AI, no database.
   - `check`: validates the configuration, schema, database size and quotas. Generates nothing.
@@ -101,6 +102,12 @@ First deployment:
 2. Run `mode: check-ai` to confirm the AI provider answers, then `mode: run` (AUTO_PUBLISH stays
    false) and download the draft artifact. A Gemini free-tier key is enough; no billing account is needed.
 3. When drafts look right, add the Instagram settings and set `AUTO_PUBLISH=true`.
+
+Nothing runs on your computer. The schedule, code, secrets (GitHub), database and media (Supabase)
+and AI (Gemini, Groq) are all hosted, so the daily job runs with your laptop switched off. A
+`keepalive` job re-enables the workflow through the GitHub API on every scheduled run so GitHub's
+60-day inactivity rule can't switch the schedule off, and the daily database writes keep the free
+Supabase project from pausing.
 
 ## 4. Idempotency, locking and recovery
 

@@ -5,6 +5,9 @@ on:
     # 13:23 UTC = 18:53 Asia/Kolkata. Scheduled runs are often delayed at busy times (especially
     # the top of the hour), so it starts ahead of the 19:30 target and off the hour.
     - cron: '23 13 * * *'
+    # Backup at 15:47 UTC (21:17 IST): if GitHub dropped or badly delayed the first run, this one does
+    # the day's work; if the day is already done it exits in seconds (the database lock prevents doubles).
+    - cron: '47 15 * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -122,3 +125,16 @@ jobs:
           path: output/
           retention-days: 3
           if-no-files-found: ignore
+
+  # GitHub can switch off scheduled workflows after 60 days without repository activity. Re-enabling
+  # the workflow through the API on each scheduled run keeps the schedule alive without commits.
+  keepalive:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/daily.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}
