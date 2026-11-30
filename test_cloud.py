@@ -149,7 +149,7 @@ class SupabaseStoreTests(unittest.TestCase):
 class DailyRunTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory(); root = Path(self.dir.name)
-        self.env = patch.dict(os.environ, {**BASE_ENV, 'SQLITE_PATH': str(root / 's.sqlite3'), 'AUTO_PUBLISH': 'true', 'CONTENT_FORMAT': 'carousel'})
+        self.env = patch.dict(os.environ, {**BASE_ENV, 'SQLITE_PATH': str(root / 's.sqlite3'), 'AUTO_PUBLISH': 'true', 'CONTENT_FORMAT': 'carousel', 'REQUIRE_APPROVAL': 'false'})
         self.env.start()
         self.host = FakeHost()
         self.patches = [patch.object(main, 'OUT', root / 'out'), patch.object(main, 'collect_telegram', return_value=[]),
@@ -237,7 +237,7 @@ class DailyRunTests(unittest.TestCase):
 class ReviewFlowTests(unittest.TestCase):
     job = DailyRunTests.job
     """Telegram review: nothing posts without an approval, and what is approved is what posts."""
-    TG = {'TELEGRAM_BOT_TOKEN': '123:' + 'A' * 35, 'TELEGRAM_ADMIN_CHAT_ID': '42'}
+    TG = {'TELEGRAM_BOT_TOKEN': '123:' + 'A' * 35, 'TELEGRAM_ADMIN_CHAT_ID': '42', 'REQUIRE_APPROVAL': 'true'}
     def setUp(self):
         DailyRunTests.setUp(self)
         self.tg = patch.dict(os.environ, self.TG); self.tg.start()
@@ -264,6 +264,18 @@ class ReviewFlowTests(unittest.TestCase):
         with patch.object(main, 'ig', ig): main.daily(); main.daily()
         self.assertEqual(len(ig.published), 1); self.assertEqual(self.job()['status'], 'published')
         self.assertEqual(sorted(self.host.deleted), sorted(self.host.uploaded))
+
+    def test_auto_publish_off_never_posts_an_approved_draft(self):
+        ig = FakeIG()
+        with patch.object(main, 'ig', ig): main.daily()
+        st = self.store(); st.review(self.sent[0][0], self.sent[0][1], 'approved'); st.close()
+        with patch.dict(os.environ, {'AUTO_PUBLISH': 'false'}), patch.object(main, 'ig', ig): main.daily()
+        self.assertEqual(ig.published, []); self.assertEqual(self.job()['status'], 'approved')
+
+    def test_missing_bot_settings_block_unreviewed_posting(self):
+        with patch.dict(os.environ, {'TELEGRAM_ADMIN_CHAT_ID': ''}), patch.object(main, 'ig', FakeIG()):
+            with self.assertRaisesRegex(RuntimeError, 'REQUIRE_APPROVAL'): main.daily()
+        self.assertIsNone(self.job())
 
     def test_rejected_draft_never_posts(self):
         ig = FakeIG()
@@ -295,6 +307,15 @@ class ReviewFlowTests(unittest.TestCase):
         self.assertEqual(self.job()['status'], 'published')
 
 
+class TelegramClientTests(unittest.TestCase):
+    def test_connection_errors_never_expose_the_token(self):
+        token = '123456:' + 'S' * 35
+        err = main.requests.ConnectionError(f'HTTPSConnectionPool: /bot{token}/sendMessage failed')
+        with patch.dict(os.environ, {'TELEGRAM_BOT_TOKEN': token}), patch.object(main.review.requests, 'post', side_effect=err):
+            with self.assertRaises(RuntimeError) as cm: main.review.call('sendMessage', {'chat_id': 1})
+        self.assertNotIn(token, str(cm.exception)); self.assertIn('ConnectionError', str(cm.exception))
+
+
 class ImageTests(unittest.TestCase):
     def test_only_allowed_licences_and_safe_results(self):
         results = [{'license': 'by-nd', 'url': 'https://x/1.jpg', 'title': 'Galaxy'},
@@ -309,8 +330,10 @@ class ImageTests(unittest.TestCase):
     def test_image_problems_fall_back_to_artwork(self):
         with patch.object(main.images, 'search', side_effect=main.requests.ConnectionError()):
             self.assertIsNone(main.images.find('galaxy'))
-        with patch.dict(os.environ, {'IMAGES': 'false'}): self.assertIsNone(main.images.find('galaxy'))
         self.assertIsNone(main.images.find(''))
+        with patch.dict(os.environ, {'IMAGES': ''}):  # auto: photos only when a human reviews drafts
+            self.assertFalse(main.images.enabled(False)); self.assertTrue(main.images.enabled(True))
+        with patch.dict(os.environ, {'IMAGES': 'false'}): self.assertFalse(main.images.enabled(True))
 
     def test_cover_slide_renders_with_photo_and_credit(self):
         from PIL import Image as PILImage

@@ -21,7 +21,10 @@ def configured(): return bool(_env('TELEGRAM_BOT_TOKEN') and _env('TELEGRAM_ADMI
 def call(method, data=None, files=None, timeout=60):
     token = _env('TELEGRAM_BOT_TOKEN')
     if not re.fullmatch(r'\d+:[A-Za-z0-9_-]{30,}', token): raise RuntimeError('TELEGRAM_BOT_TOKEN is missing or malformed')
-    r = requests.post(API.format(token=token, method=method), data=data, files=files, timeout=timeout)
+    try: r = requests.post(API.format(token=token, method=method), data=data, files=files, timeout=timeout)
+    except requests.RequestException as e:
+        # The exception text usually contains the URL, which contains the token: report the type only.
+        raise RuntimeError(f'Telegram {method} failed: {type(e).__name__}') from None
     try: body = r.json()
     except ValueError: body = {}
     if not r.ok or not body.get('ok'):

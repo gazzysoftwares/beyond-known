@@ -23,7 +23,10 @@ AVOID = re.compile(r'\b(portrait|selfie|face|man|woman|girl|boy|people|person|ce
 
 
 def _env(name, default=''): return (os.getenv(name) or default).strip()
-def enabled(): return _env('IMAGES', 'true').lower() not in ('0', 'false', 'no', 'off')
+def enabled(reviewing=False):
+    """IMAGES=auto (default): photos only when a human reviews each draft. true/false force it."""
+    v = _env('IMAGES', 'auto').lower()
+    return reviewing if v == 'auto' else v not in ('0', 'false', 'no', 'off')
 
 
 def credit(r):
@@ -65,7 +68,7 @@ def download(url):
 
 def find(query):
     """Return (PIL image, metadata) or None."""
-    if not enabled() or not query or not query.strip(): return None
+    if not query or not query.strip(): return None
     try: results = search(query.strip()[:80])
     except Exception as e:
         LOG.warning('Image search unavailable (%s)', type(e).__name__); return None

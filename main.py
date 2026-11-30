@@ -453,7 +453,10 @@ def render(p,folder,fmt,photo=None):
 
 def caption(p):
     img=p.get('image') or {}
-    credit=f"\n\nCover image: {img['credit']}" + (f" ({img['license_url']})" if img.get('license_url') else '') if img.get('credit') else ''
+    # CC BY attribution: title, creator, source, licence, and that it was modified.
+    credit=(f"\n\nCover image: {img['credit']}, cropped and overlaid with text"
+            + (f". Source: {img['landing']}" if img.get('landing') else '')
+            + (f". Licence: {img['license_url']}" if img.get('license_url') else '')) if img.get('credit') else ''
     return p['caption']+'\n\nSources:\n'+'\n'.join(s['url'] for s in p['sources'])+credit+'\n\n'+' '.join(p['hashtags'])
 
 def ig_configured(): return bool(env('IG_USER_ID') and env('IG_ACCESS_TOKEN') and env('IG_API_VERSION'))
@@ -600,6 +603,10 @@ def preflight(fmt, need_ai=True):
     if enabled('AUTO_PUBLISH'):
         if not env('IG_USER_ID').isdigit() or not env('IG_ACCESS_TOKEN') or not re.fullmatch(r'v\d+\.\d+',env('IG_API_VERSION')): problems.append('AUTO_PUBLISH needs IG_USER_ID, IG_ACCESS_TOKEN and IG_API_VERSION')
         if media_host.backend_name()=='none': problems.append('AUTO_PUBLISH needs a media backend (Supabase Storage, Cloudinary or S3)')
+        # Fail closed: posting without review must be an explicit choice, never the side effect of a
+        # missing or blank Telegram setting.
+        if env('REQUIRE_APPROVAL','true').lower() not in ('0','false','no') and not review.configured():
+            problems.append('AUTO_PUBLISH with review needs TELEGRAM_BOT_TOKEN and TELEGRAM_ADMIN_CHAT_ID (or set REQUIRE_APPROVAL=false to post without review)')
     if problems: raise RuntimeError('Preflight failed: '+'; '.join(problems))
 
 def enforce_limits(st):
@@ -652,7 +659,7 @@ def publish_approved(st, host, run_id, today):
     """Publish drafts the reviewer approved, using the exact files they saw. Returns True if one was posted."""
     for job in st.jobs_with_status('approved'):
         day=str(job['day'])
-        if not host or not ig_configured():
+        if not host or not enabled('AUTO_PUBLISH') or not ig_configured():
             LOG.info('Draft for %s is approved; AUTO_PUBLISH/Instagram not set up, so it is not posted',day);continue
         if st.quota_used('ig:'+today,'ig_publish')>=limit('IG_DAILY_PUBLISH_LIMIT',1):
             LOG.info('Approved draft %s waits: today\'s publish limit is used',day);return False
@@ -710,7 +717,7 @@ def daily(force_format=None):
             history=st.recent_topics(30)
             p=editorial(collect_telegram(),collect_rss(),history,performance(st))
             if p['topic'].casefold() in [x.casefold() for x in history]: raise ValueError('Duplicate topic')
-            found=images.find(p.get('image_query') or '');photo=None
+            found=images.find(p.get('image_query') or '') if images.enabled(reviewing) else None;photo=None
             if found: photo,p['image']=found
             check_deadline('rendering')
             paths=render(p,folder,fmt,photo);cap=caption(p)
@@ -720,7 +727,7 @@ def daily(force_format=None):
             if reviewing:
                 # Upload now and publish these same files after approval: what is approved is what posts.
                 urls=upload(st,host,day,paths);token=secrets.token_urlsafe(12)
-                deadline=(state_store.utcnow()+dt.timedelta(hours=limit('REVIEW_HOURS',36))).isoformat()
+                deadline=(state_store.utcnow()+dt.timedelta(hours=limit('REVIEW_HOURS',18))).isoformat()
                 st.update_job(day,run_id,review_token=token,review_deadline=deadline,media_urls=urls,lease_expires=None)
                 review.send_review(day,token,paths,cap,p,fmt)  # failure -> job marked failed below; never approvable
                 LOG.info('Draft for %s sent to Telegram for review',day)
@@ -762,7 +769,7 @@ def daily(force_format=None):
 def check(fmt, media_roundtrip=False, ai_ping=False):
     """Validate configuration, database schema and quotas without generating or publishing anything."""
     report={'format':fmt,'db_backend':None,'media_backend':media_host.backend_name(),'auto_publish':enabled('AUTO_PUBLISH'),
-            'telegram_review':review_mode(),'images':images.enabled()}
+            'telegram_review':review_mode(),'images':images.enabled(review_mode())}
     preflight(fmt,need_ai=False)
     provider,_,_,model=ai_config();report['ai']={'provider':provider,'model':model,'ready':ai_ready()}
     st=state_store.open_store(ROOT)
@@ -776,7 +783,9 @@ def check(fmt, media_roundtrip=False, ai_ping=False):
                          'actions_minutes_this_month':round(st.quota_used('actions:'+month,'actions_seconds')/60),
                          'active_media_bytes':st.active_media_bytes()}
         report['today']=st.get_job(day)
-        if report['today'] and report['today'].get('package'): report['today']['package']='(stored)'
+        if report['today']:
+            for k in ('package','media_urls','review_token'):
+                if report['today'].get(k): report['today'][k]='(stored)'
         if media_roundtrip:
             host=media_host.open_media();probe=OUT/'probe.jpg';OUT.mkdir(exist_ok=True)
             Image.new('RGB',(8,8),BG).save(probe)
