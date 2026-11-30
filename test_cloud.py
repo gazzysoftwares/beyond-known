@@ -111,7 +111,7 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(perf['viral_niches'], ['Cybersecurity'])
         self.assertEqual(perf['niches'][0]['posts'], 2); self.assertEqual(perf['top_posts'][0]['category'], 'Cybersecurity')
         seen = {}
-        def fake_ai(prompt, data): seen.update(data); return {'skip': True}
+        def fake_ai(prompt, data, small=None): seen.update(data); return {'skip': True}
         with patch.object(main, 'ai', side_effect=fake_ai), self.assertRaises(ValueError):
             main.editorial([], [{'url': 'https://a.example/1', 'text': 'x — y'}, {'url': 'https://b.example/2', 'text': 'x — y'}], [], perf)
         self.assertEqual(seen['performance']['viral_niches'], ['Cybersecurity'])
@@ -426,10 +426,21 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual(main.add_second_site({'topic':'Earliest black holes','evidence_ids':[0,1]},ev)['evidence_ids'],[0,1,3])
         self.assertEqual(main.add_second_site({'evidence_ids':[0,3]},ev)['evidence_ids'],[0,3])
 
+    def test_gemini_gets_full_excerpts_and_fallback_gets_short_same_order(self):
+        evidence = [{'kind': 'evidence', 'url': f'https://s{i}.example/a', 'text': 'x' * 3000} for i in range(60)]
+        calls = {}
+        def fake_ai(prompt, data, small=None):
+            calls.setdefault('data', data); calls.setdefault('small', small); return {'skip': True}
+        with patch.dict(os.environ, {**self.ENV, **self.OPENAI, 'GEMINI_API_KEY': 'k'}), patch.object(main, 'ai', side_effect=fake_ai):
+            with self.assertRaises(ValueError): main.editorial([], evidence, [])
+        self.assertEqual((len(calls['data']['evidence']), len(calls['data']['evidence'][0]['text'])), (55, 2000))
+        self.assertEqual((len(calls['small']['evidence']), len(calls['small']['evidence'][0]['text'])), (20, 400))
+        self.assertEqual([e['url'] for e in calls['small']['evidence']], [e['url'] for e in calls['data']['evidence'][:20]])
+
     def test_small_context_providers_get_compact_input(self):
         evidence = [{'kind': 'evidence', 'url': f'https://s{i}.example/a', 'text': 'x' * 3000} for i in range(60)]
         seen = {}
-        def fake_ai(prompt, data):
+        def fake_ai(prompt, data, small=None):
             if 'evidence' in data and 'draft' not in data: seen.update(data); return {'skip': True}
         with patch.dict(os.environ, {**self.ENV, **self.OPENAI}), patch.object(main, 'ai', side_effect=fake_ai):
             with self.assertRaises(ValueError): main.editorial([], evidence, [])
