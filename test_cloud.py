@@ -369,6 +369,59 @@ class InstagramTokenTests(unittest.TestCase):
         self.assertNotIn('IGSECRET-TOKEN', note.call_args[0][0])
 
 
+EVIDENCE = [{'kind': 'evidence', 'url': 'https://www.sciencenews.org/a', 'text': 'Riemann hypothesis appears solved with AI help — Mathematicians say a proof of the famous conjecture about prime numbers was found with AI assistance.'},
+            {'kind': 'evidence', 'url': 'https://www.nature.com/b', 'text': 'AI helps crack the Riemann hypothesis — The proof concerns the distribution of prime numbers and is being checked by experts.'},
+            {'kind': 'evidence', 'url': 'https://www.space.com/c', 'text': 'Bees learn puzzles — Insects solved tasks.'}]
+
+
+class BasicCardTests(unittest.TestCase):
+    def test_card_uses_two_sites_and_respects_limits(self):
+        p = main.basic_package(EVIDENCE, [])
+        self.assertTrue(p['basic']); self.assertIn(p['category'], ('AI', 'Math'))
+        self.assertEqual({main.domain(x['url']) for x in p['sources']}, {'sciencenews.org', 'nature.com'})
+        self.assertTrue(all(len(x['heading']) <= 65 and len(x['body']) <= 155 for x in p['slides'])); self.assertEqual(len(p['slides']), 5)
+        self.assertIn('Sources:', main.caption(p))
+        with self.assertRaisesRegex(ValueError, 'two different sites'):
+            main.basic_package(EVIDENCE[2:], [])
+
+    def test_mode_setting(self):
+        with patch.dict(os.environ, {'CONTENT_MODE': 'nonsense'}), self.assertRaises(ValueError): main.content_mode()
+        with patch.dict(os.environ, {'CONTENT_MODE': ''}): self.assertEqual(main.content_mode(), 'auto')
+
+
+class BasicFallbackTests(unittest.TestCase):
+    job = DailyRunTests.job
+    TG = ReviewFlowTests.TG
+    def setUp(self):
+        ReviewFlowTests.setUp(self)
+        self.rss = patch.object(main, 'collect_rss', return_value=EVIDENCE); self.rss.start()
+    def tearDown(self):
+        self.rss.stop(); ReviewFlowTests.tearDown(self)
+
+    def test_ai_outage_makes_a_flagged_basic_card_for_review(self):
+        with patch.object(main, 'editorial', side_effect=RuntimeError('All AI providers failed: gemini: 503')), patch.object(main, 'ig', FakeIG()):
+            main.daily()
+        j = self.job(); self.assertEqual(j['status'], 'draft'); self.assertTrue(j['package']['basic'])
+        self.assertTrue(self.sent[0][4]['basic'])  # sent to Telegram flagged as basic
+
+    def test_ai_judgement_is_not_overridden(self):
+        with patch.object(main, 'editorial', side_effect=ValueError('Fact-check gate rejected the draft')), patch.object(main, 'ig', FakeIG()):
+            with self.assertRaises(ValueError): main.daily()
+        self.assertEqual(self.job()['status'], 'failed'); self.assertEqual(self.sent, [])
+        with patch.dict(os.environ, {'CONTENT_MODE': 'ai'}), patch.object(main, 'editorial', side_effect=RuntimeError('All AI providers failed')), patch.object(main, 'ig', FakeIG()):
+            with self.assertRaises(RuntimeError): main.daily()
+
+    def test_basic_mode_needs_no_ai_but_needs_review(self):
+        with patch.dict(os.environ, {'CONTENT_MODE': 'basic', 'GEMINI_API_KEY': ''}), patch.object(main, 'ig', FakeIG()):
+            main.daily()
+        self.assertTrue(self.job()['package']['basic'])
+
+    def test_basic_card_without_review_never_posts(self):
+        with patch.dict(os.environ, {'CONTENT_MODE': 'basic', 'TELEGRAM_BOT_TOKEN': '', 'REQUIRE_APPROVAL': 'false'}), patch.object(main, 'ig', FakeIG()) as ig:
+            with self.assertRaisesRegex(RuntimeError, 'need Telegram review'): main.daily()
+        self.assertEqual(self.job()['status'], 'failed')
+
+
 class TelegramClientTests(unittest.TestCase):
     def test_connection_errors_never_expose_the_token(self):
         token = '123456:' + 'S' * 35

@@ -47,7 +47,8 @@ def send_review(day, token, paths, caption_text, package, fmt, chat_id=None):
         finally:
             for h in handles: h.close()
     image = package.get('image') or {}
-    header = (f"📝 Beyond Known draft for {day}\n{package.get('category', '')} · {package.get('topic', '')}\n"
+    header = (("⚠️ BASIC CARD (made without AI, NOT fact-checked): check the quotes before approving\n" if package.get('basic') else '')
+              + f"📝 Beyond Known draft for {day}\n{package.get('category', '')} · {package.get('topic', '')}\n"
               f"Fact-check: {(package.get('review') or {}).get('reason', '')}\n"
               + (f"Image: {image.get('credit', '')}\n" if image else '')
               + '\n— Caption —\n')

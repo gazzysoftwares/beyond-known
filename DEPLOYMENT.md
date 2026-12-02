@@ -79,6 +79,7 @@ Repository → Settings → Secrets and variables → Actions.
 | `IG_USER_ID`, `IG_API_VERSION` | from your Meta app |
 | `TELEGRAM_ADMIN_CHAT_ID` | your Telegram user ID (found by the `telegram-setup` mode); only this account can approve |
 | `TELEGRAM_POST_CHAT_ID` | optional – `@yourchannel` or `-100…` id: approved drafts are also posted to this Telegram channel (the bot must be a channel admin with "Post messages"; `telegram-setup` checks it) |
+| `CONTENT_MODE` | optional – `auto` (default: AI writes; if every AI provider is down or over its limit, a basic card is made instead), `ai` (never fall back), `basic` (never use AI: a "story of the day" card with the headline, a short quote from each of two sites and both links; needs no AI key) |
 | `REQUIRE_APPROVAL`, `REVIEW_HOURS`, `IMAGES` | optional – `true`, `36`, `true` |
 | `TELEGRAM_CHANNELS` | optional – empty = built-in 16 channels (@scihubAI and the 15 channels of the "Tech" folder). `TELEGRAM_FOLDERS` accepts `t.me/addlist/…` links, but Telegram's public folder page doesn't list its channels, so list @usernames instead |
 | `VIRAL_LIFT`, `PERFORMANCE_DAYS` | optional – `1.5`, `45`: how much better than average a niche must do, over how many days, to be kept going |
@@ -120,6 +121,14 @@ and AI (Gemini, Groq) are all hosted, so the daily job runs with your laptop swi
 `keepalive` job re-enables the workflow through the GitHub API on every scheduled run so GitHub's
 60-day inactivity rule can't switch the schedule off, and the daily database writes keep the free
 Supabase project from pausing.
+
+### Running without AI
+
+Everything that decides what happens (schedule, order of steps, locks, quotas, validation, posting)
+is plain code. AI (Gemini/Groq) is only called to write the post, pick a photo and fact-check. With
+`CONTENT_MODE=basic` no AI is used at all: the run builds a card from the best story reported by two
+sites. Basic cards are not fact-checked, so they are always flagged in Telegram and are refused unless
+Telegram review is on. In the default `auto` mode they are made only when every AI provider is down.
 
 ### Telegram review (free)
 

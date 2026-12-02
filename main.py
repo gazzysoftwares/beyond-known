@@ -692,6 +692,49 @@ def judge_photos(cands, p):
     LOG.info('Photo judge (%s): %s - %s','thumbnails' if thumbs else 'titles/tags',idx,str((r or {}).get('reason','') if isinstance(r,dict) else '')[:200])
     return idx if isinstance(idx,int) and -1<=idx<len(cands) else None
 
+CATEGORY_WORDS=[('Cybersecurity',r'breach|hack|ransomware|malware|vulnerab|cyber|phishing|exploit|attack'),('AI',r'\bai\b|artificial intelligence|machine learning|chatbot|neural|llm|openai|gemini'),
+                ('Space',r'nasa|esa|galaxy|planet|asteroid|telescope|orbit|moon|mars|black hole|star\b|cosmic|space'),('Physics',r'quantum|particle|physics|atom'),
+                ('Math',r'math|theorem|hypothesis|prime'),('Biology',r'gene|cell|species|evolution|protein|dna|biolog'),
+                ('Health & Mind',r'brain|health|disease|psycholog|sleep|cancer'),('Earth & Climate',r'climate|ocean|earthquake|volcano|weather|carbon')]
+
+def clip(text, n):
+    text=' '.join(str(text).split())
+    return text if len(text)<=n else text[:n-1].rsplit(' ',1)[0].rstrip(',;:—-')+'…'
+
+def basic_package(evidence, history):
+    """A 'story of the day' card built by plain code (no AI): the best story reported by two different
+    sites, a short attributed quote from each, and both links. Always needs human approval."""
+    ev=rank_evidence(list(evidence))
+    seen={h.casefold() for h in history}
+    for a in ev:
+        title=a['text'].split(' — ')[0].strip()
+        if not title or title.casefold() in seen: continue
+        ka=keywords(a['text'])
+        partners=[b for b in ev if domain(b['url'])!=domain(a['url']) and len(ka&keywords(b['text']))>=2]
+        if not partners: continue
+        b=max(partners,key=lambda b:len(ka&keywords(b['text'])))
+        da,db=domain(a['url']),domain(b['url'])
+        body=lambda e:clip(e['text'].split(' — ',1)[-1],140)
+        text=(title+' '+a['text']).lower()
+        cat=next((c for c,rx in CATEGORY_WORDS if re.search(rx,text)),'Technology')
+        tag='#'+re.sub(r'[^A-Za-z0-9]','',cat)
+        return {'topic':clip(title,100),'category':cat,'brand_fit':80,'basic':True,
+                'slides':[{'heading':clip(title,65),'body':f'Reported by {da} and {db}.'},
+                          {'heading':f'What {da} reports','body':'“'+body(a)+'”'},
+                          {'heading':f'What {db} reports','body':'“'+body(b)+'”'},
+                          {'heading':'Read the full stories','body':clip(f'Links to both sources are in the caption: {da} and {db}.',155)},
+                          {'heading':'Stay curious.','body':'Follow Beyond Known for one well-sourced story every day.'}],
+                'caption':clip(f'{title}\n\nReported by {da} and {db}. Quotes are short excerpts from each source; read the full articles for details.',1200),
+                'hashtags':[tag,'#Science','#BeyondKnown'] if tag!='#Science' else ['#Science','#BeyondKnown'],
+                'image_queries':[' '.join(sorted(ka,key=len,reverse=True)[:2])] if ka else [],
+                'sources':[a,b],'review':{'approved':None,'reason':'Basic card (no AI): quotes and links only, not fact-checked. Check it before approving.'}}
+    raise ValueError('Basic card: no story is reported by two different sites today')
+
+def content_mode():
+    m=env('CONTENT_MODE','auto').lower()
+    if m not in ('auto','ai','basic'): raise ValueError('CONTENT_MODE must be auto, ai or basic')
+    return m
+
 def review_mode():
     """Telegram review is on when the bot is configured (REQUIRE_APPROVAL=false turns it off)."""
     return review.configured() and env('REQUIRE_APPROVAL','true').lower() not in ('0','false','no')
@@ -772,7 +815,7 @@ def publish_approved(st, host, run_id, today):
 def daily(force_format=None):
     started=time.monotonic();RUN['deadline']=started+limit('RUN_DEADLINE_MINUTES',17)*60
     day=run_day();fmt=resolve_format(force_format)
-    preflight(fmt)
+    preflight(fmt,need_ai=content_mode()!='basic')
     st=state_store.open_store(ROOT);st.check_schema();RUN['store']=st
     run_id,trigger=run_identity();buf=EventBuffer(run_id,day);LOG.addHandler(buf)
     st.start_run(run_id,day,trigger);outcome='error'
@@ -800,10 +843,19 @@ def daily(force_format=None):
             return
         folder=OUT/day
         try:
-            history=st.recent_topics(30)
-            p=editorial(collect_telegram(),collect_rss(),history,performance(st))
+            history=st.recent_topics(30);mode=content_mode();evidence=collect_rss()
+            if mode=='basic': p=basic_package(evidence,history)
+            else:
+                try: p=editorial(collect_telegram(),evidence,history,performance(st))
+                except (QuotaExceeded,RuntimeError) as e:
+                    # Only a real AI outage falls back; a skip or a failed fact-check is a judgement, not an outage.
+                    if mode=='auto' and (isinstance(e,QuotaExceeded) or str(e).startswith(('All AI providers failed','Configure an AI provider'))):
+                        LOG.warning('AI unavailable (%s); making a basic card instead',str(e)[:160]);p=basic_package(evidence,history)
+                    else: raise
+            if p.get('basic') and not reviewing: raise RuntimeError('Basic cards are not fact-checked and need Telegram review (TELEGRAM_BOT_TOKEN + TELEGRAM_ADMIN_CHAT_ID)')
             if p['topic'].casefold() in [x.casefold() for x in history]: raise ValueError('Duplicate topic')
-            found=images.choose(p.get('image_queries') or [p.get('image_query') or ''],p.get('topic',''),judge=lambda c:judge_photos(c,p)) if images.enabled(reviewing) else None;photo=None
+            judge=None if p.get('basic') else (lambda c:judge_photos(c,p))
+            found=images.choose(p.get('image_queries') or [p.get('image_query') or ''],p.get('topic',''),judge=judge) if images.enabled(reviewing) else None;photo=None
             if found: photo,p['image']=found
             check_deadline('rendering')
             paths=render(p,folder,fmt,photo);cap=caption(p)

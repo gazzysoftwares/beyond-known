@@ -88,6 +88,7 @@ jobs:
       REQUIRE_APPROVAL: ${{ vars.REQUIRE_APPROVAL }}
       REVIEW_HOURS: ${{ vars.REVIEW_HOURS }}
       IMAGES: ${{ vars.IMAGES }}
+      CONTENT_MODE: ${{ vars.CONTENT_MODE }}
       RUN_DAY: ${{ github.event_name != 'schedule' && inputs.day || '' }}
       MODE: ${{ github.event_name == 'schedule' && 'run' || inputs.mode }}
       FORMAT: ${{ github.event_name == 'schedule' && 'auto' || inputs.format }}
