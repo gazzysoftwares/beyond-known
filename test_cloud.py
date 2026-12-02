@@ -389,6 +389,45 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(dl.call_args[0][0], 'https://x/3.jpg')
         self.assertEqual(meta['credit'], '"Spiral galaxy" by NASA, CC0')
 
+    R = [{'url': 'https://x/geo.jpg', 'title': 'First automatically geotagged picture', 'license': 'by', 'width': 1600, 'height': 1200},
+         {'url': 'https://x/code.jpg', 'title': 'Source code on a laptop screen', 'tags': [{'name': 'programming'}], 'license': 'cc0', 'width': 1600, 'height': 1600},
+         {'url': 'https://x/ceo.jpg', 'title': 'CEO portrait at software company', 'license': 'cc0', 'width': 1600, 'height': 1600},
+         {'url': 'https://x/nd.jpg', 'title': 'Source code', 'license': 'by-nd', 'width': 1600, 'height': 1600}]
+
+    def test_candidates_are_filtered_and_ranked_by_story_match(self):
+        with patch.object(main.images, 'search', return_value=self.R):
+            c = main.images.candidates(['source code screen'], 'Hackers stole source code')
+        self.assertEqual([x['url'][10:] for x in c], ['code.jpg', 'geo.jpg'])  # portrait and ND licence dropped
+        self.assertGreater(c[0]['_overlap'], c[1]['_overlap'])
+
+    def test_ai_verdict_is_used_and_can_refuse_every_photo(self):
+        from PIL import Image as PILImage
+        with patch.object(main.images, 'search', return_value=self.R), patch.object(main.images, 'download', return_value=PILImage.new('RGB', (1200, 900))) as dl:
+            im, m = main.images.choose(['source code screen'], 'Hackers stole source code', judge=lambda c: 1)
+            self.assertEqual((dl.call_args[0][0], m['chosen_by']), ('https://x/geo.jpg', 'ai'))
+            self.assertIsNone(main.images.choose(['source code screen'], 'Hackers stole source code', judge=lambda c: -1))
+            def broken(c): raise RuntimeError('AI down')
+            im, m = main.images.choose(['source code screen'], 'Hackers stole source code', judge=broken)  # keyword fallback
+            self.assertEqual((dl.call_args[0][0], m['chosen_by']), ('https://x/code.jpg', 'keywords'))
+        weak = [dict(self.R[0])]
+        with patch.object(main.images, 'search', return_value=weak):  # weak keyword match and no verdict: no photo
+            self.assertIsNone(main.images.choose(['source code screen'], 'Hackers stole source code'))
+
+    def test_gemini_judge_receives_thumbnails(self):
+        seen = {}
+        def fake_ai(prompt, data, small=None, images=None): seen.update(data=data, images=images); return {'index': 0, 'reason': 'fits'}
+        cands = [dict(self.R[1], _query='q')]
+        with patch.dict(os.environ, {'GEMINI_API_KEY': 'k', 'AI_PROVIDER': 'auto'}), patch.object(main, 'ai', side_effect=fake_ai),              patch.object(main.images, 'thumbnail_b64', return_value='QUJD'):
+            self.assertEqual(main.judge_photos(cands, {'topic': 'T', 'slides': [{'heading': 'H'}]}), 0)
+        self.assertEqual(seen['images'], [('Image id 0:', 'QUJD')]); self.assertEqual(seen['data']['candidates'][0]['title'], 'Source code on a laptop screen')
+
+    def test_multiple_image_queries_are_validated(self):
+        p = {'topic': 'T', 'category': 'AI', 'brand_fit': 90, 'caption': 'C', 'slides': [{'heading': 'H', 'body': 'B'}] * 5, 'evidence_ids': [0, 1],
+             'hashtags': ['#AI'], 'image_queries': ['asteroid crater ✨', 7, 'space rock', 'x', 'y']}
+        ev = [{'url': 'https://a.example/1'}, {'url': 'https://b.example/2'}]
+        out = main.validate(p, ev)
+        self.assertEqual(out['image_queries'], ['asteroid crater', 'space rock', 'x']); self.assertEqual(out['image_query'], 'asteroid crater')
+
     def test_image_problems_fall_back_to_artwork(self):
         with patch.object(main.images, 'search', side_effect=main.requests.ConnectionError()):
             self.assertIsNone(main.images.find('galaxy'))
@@ -479,7 +518,7 @@ class AIProviderTests(unittest.TestCase):
 
     def test_spent_gemini_guard_falls_back_to_next_provider(self):
         calls=[]
-        def fake(provider,prompt,data):
+        def fake(provider,prompt,data,images=None):
             calls.append(provider)
             if provider=='gemini': raise main.QuotaExceeded('gemini cap')
             return {'ok':True}
