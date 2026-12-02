@@ -69,6 +69,7 @@ jobs:
       MIN_BRAND_FIT: ${{ vars.MIN_BRAND_FIT }}
       IG_USER_ID: ${{ vars.IG_USER_ID }}
       IG_API_VERSION: ${{ vars.IG_API_VERSION }}
+      IG_API_HOST: ${{ vars.IG_API_HOST }}
       CLOUDINARY_CLOUD_NAME: ${{ vars.CLOUDINARY_CLOUD_NAME }}
       CLOUDINARY_API_KEY: ${{ vars.CLOUDINARY_API_KEY }}
       S3_ENDPOINT_URL: ${{ vars.S3_ENDPOINT_URL }}

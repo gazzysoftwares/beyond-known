@@ -468,6 +468,7 @@ def sync_ig_token(st):
     Telegram when renewal keeps failing near expiry. Never logs the token."""
     secret=env('IG_ACCESS_TOKEN')
     if not secret: return
+    if not secret.startswith('IG'): RUN['ig_token']=secret; return  # system-user tokens never expire; nothing to renew
     source=hashlib.sha256(secret.encode()).hexdigest()[:16]
     row=st.get_setting('ig_token');now_utc=state_store.utcnow()
     try: data=json.loads(row['value']) if row else {}
@@ -492,10 +493,15 @@ def sync_ig_token(st):
         LOG.warning('Instagram token renewal failed (%s); about %s days left',type(e).__name__ if not isinstance(e,RuntimeError) else e,left)
         if left<=10: review.notify(f'⚠️ Instagram token renewal failed; it expires in about {left} days. Generate a new token in the Meta app dashboard and update the IG_ACCESS_TOKEN secret.')
 
+def ig_host(token):
+    """Instagram-login tokens (IG...) use graph.instagram.com; Facebook/system-user tokens (EAA...) from
+    Meta's Unified login use graph.facebook.com. The publishing endpoints are the same on both."""
+    return env('IG_API_HOST') or ('graph.instagram.com' if token.startswith('IG') else 'graph.facebook.com')
+
 def ig(method,path,params):
     ver=env('IG_API_VERSION');token=RUN.get('ig_token') or env('IG_ACCESS_TOKEN')
     if not re.fullmatch(r'v\d+\.\d+',ver) or not token: raise RuntimeError('Configure Instagram API version and access token')
-    r=requests.request(method,f'https://graph.instagram.com/{ver}/{path}',headers={'Authorization':'Bearer '+token},timeout=40,**({'params':params} if method=='GET' else {'data':params}))
+    r=requests.request(method,f'https://{ig_host(token)}/{ver}/{path}',headers={'Authorization':'Bearer '+token},timeout=40,**({'params':params} if method=='GET' else {'data':params}))
     if not r.ok: raise RuntimeError(f'Instagram HTTP {r.status_code}; inspect Meta app permissions and media settings')
     return r.json()
 
@@ -856,12 +862,16 @@ def check(fmt, media_roundtrip=False, ai_ping=False):
             if RUN.get('ai_model'): report['ai']['model']=RUN.pop('ai_model')
         if env('IG_ACCESS_TOKEN') and re.fullmatch(r'v\d+\.\d+',env('IG_API_VERSION')):
             sync_ig_token(st)
-            me=ig('GET','me',{'fields':'user_id,username,account_type'})
-            me=(me.get('data') or [me])[0] if isinstance(me.get('data'),list) else me
+            if env('IG_ACCESS_TOKEN').startswith('IG'):
+                me=ig('GET','me',{'fields':'user_id,username,account_type'})
+                me=(me.get('data') or [me])[0] if isinstance(me.get('data'),list) else me
+            else:  # Facebook-graph token: read the configured Instagram account directly
+                me=ig('GET',env('IG_USER_ID'),{'fields':'id,username'});me['user_id']=me.get('id')
             report['instagram']={'username':me.get('username'),'user_id':str(me.get('user_id','')),'account_type':me.get('account_type'),
                                  'matches_IG_USER_ID':str(me.get('user_id',''))==env('IG_USER_ID')}
             tok=json.loads((st.get_setting('ig_token') or {}).get('value','{}'))
-            report['instagram']['token_valid_until']=tok.get('expires_at','')[:10]
+            report['instagram']['token_valid_until']=tok.get('expires_at','')[:10] if env('IG_ACCESS_TOKEN').startswith('IG') else 'never (system-user token)'
+            report['instagram']['api_host']=ig_host(env('IG_ACCESS_TOKEN'))
             try:
                 lim=ig('GET',str(me.get('user_id'))+'/content_publishing_limit',{'fields':'quota_usage,config'}).get('data',[{}])[0]
                 report['instagram']['publishing_limit']={'used':lim.get('quota_usage'),'total':(lim.get('config') or {}).get('quota_total')}
