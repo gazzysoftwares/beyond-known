@@ -1155,6 +1155,12 @@ def check(fmt, media_roundtrip=False, ai_ping=False):
             try: reply=ai('Connectivity test. Return JSON {"ok": true}.',{'ping':1})
             finally: RUN['store']=None
             report['ai_ping']='ok' if reply.get('ok') is True else f'unexpected reply: {str(reply)[:80]}'
+            if env('GEMINI_API_KEY'):
+                try:
+                    r=requests.get(GEMINI_API+'/models',params={'pageSize':1000},headers={'x-goog-api-key':env('GEMINI_API_KEY')},timeout=20)
+                    report['gemini_image_models']=[m['name'].split('/')[-1]+' '+','.join(m.get('supportedGenerationMethods',[])) for m in r.json().get('models',[])
+                                                   if re.search(r'image|imagen',m.get('name',''))]
+                except Exception as e: report['gemini_image_models']=f'unavailable ({type(e).__name__})'
             if RUN.get('ai_model'): report['ai']['model']=RUN.pop('ai_model')
         if env('IG_ACCESS_TOKEN') and re.fullmatch(r'v\d+\.\d+',env('IG_API_VERSION')):
             sync_ig_token(st)
