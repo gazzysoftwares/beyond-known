@@ -461,7 +461,8 @@ def add_music(p, video, folder, reviewing):
     secs=sum(slide_seconds(s) for s in p['slides'])
     found=None
     if music.enabled(reviewing):
-        try: found=music.choose(p.get('music_moods'),p.get('category',''),secs,folder)
+        recent=recent_tracks()
+        try: found=music.choose(p.get('music_moods'),p.get('category',''),secs,folder,recent)
         except Exception as e: LOG.warning('Music search failed (%s)',type(e).__name__)
     try:
         if found: track,meta=found
@@ -469,11 +470,46 @@ def add_music(p, video, folder, reviewing):
             track,meta=music.synth(folder/'pad.mp3',secs),None
             LOG.info('Using the built-in ambient pad as the reel soundtrack')
         mixed=folder/'reel-music.mp4'
-        music.mix(video,track,secs,mixed);mixed.replace(video);Path(track).unlink(missing_ok=True)
-        if meta: p['music']=meta
+        start=0.0
+        if meta:
+            try: start=music.best_start(track,secs)  # open on the strongest part, not a quiet intro
+            except Exception as e: LOG.info('Using the track from the start (%s)',type(e).__name__)
+            meta['start']=start
+        music.mix(video,track,secs,mixed,start);mixed.replace(video);Path(track).unlink(missing_ok=True)
+        if meta: p['music']=meta;remember_track(meta.get('id'))
         else: p.pop('music',None)
         p['has_audio']=True
     except Exception as e: LOG.warning('Adding audio failed (%s); the reel stays silent',type(e).__name__)
+
+def recent_tracks():
+    """Library tracks used in the last few reels (so the channel doesn't repeat the same music)."""
+    try: return json.loads((RUN['store'].get_setting('music_recent') or {}).get('value') or '[]') if RUN.get('store') else []
+    except Exception: return []
+
+def remember_track(track_id):
+    if not track_id or not RUN.get('store'): return
+    try: RUN['store'].set_setting('music_recent',json.dumps(([track_id]+[t for t in recent_tracks() if t!=track_id])[:limit('MUSIC_NO_REPEAT',6)]))
+    except Exception as e: LOG.warning('Could not save music history (%s)',type(e).__name__)
+
+def pin_post(st, message_id):
+    """Keep only the newest post pinned in the channel. Never fails the run."""
+    if env('TELEGRAM_PIN','true').lower() in ('0','false','no'): return
+    try:
+        prev=(st.get_setting('channel_pinned') or {}).get('value')
+        review.pin(message_id,prev);st.set_setting('channel_pinned',str(message_id))
+        LOG.info('Pinned channel message %s',message_id)
+    except Exception as e:
+        LOG.warning('Could not pin channel message %s (%s)',message_id,e)
+        review.notify(f'⚠️ Could not pin the new channel post ({e}). Give the bot the "Edit messages of others" admin right in the channel.'[:300])
+
+def pin_latest():
+    """Pin the most recent published channel post (one-off; new posts are pinned automatically)."""
+    st=state_store.open_store(ROOT);st.check_schema()
+    try:
+        mid=last_channel_id(st)
+        if not mid: raise SystemExit('No published channel post yet')
+        pin_post(st,mid);print(json.dumps({'pinned':mid}))
+    finally: st.close()
 
 def has_audio(path):
     out=subprocess.run(['ffprobe','-v','error','-select_streams','a','-show_entries','stream=codec_type','-of','csv=p=0',str(path)],capture_output=True,text=True).stdout
@@ -947,6 +983,7 @@ def publish_approved(st, host, run_id, today):
                     st.update_job(day,run_id,telegram_post=msg)
                     LOG.info('Posted approved draft %s to the Telegram channel (message %s)',day,msg)
                     review.notify(f'📣 Posted to the Telegram channel: {p.get("topic","")}')
+                    pin_post(st,msg)
             if ig_on and not ig_done and not ig_room:
                 st.update_job(day,run_id,lease_expires=None)  # Instagram later, within the review window
                 LOG.info('Instagram post for %s waits: its publish slot is used',day);return False
@@ -1146,7 +1183,7 @@ def demo(fmt):
 def main():
     logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s')
     a=argparse.ArgumentParser(description='Beyond Known daily studio')
-    a.add_argument('command',choices=['sources','run','check','migrate','daemon','demo','telegram-setup','refresh-audio'])
+    a.add_argument('command',choices=['sources','run','check','migrate','daemon','demo','telegram-setup','refresh-audio','pin-latest'])
     a.add_argument('--format',choices=['carousel','reel'])
     a.add_argument('--media',action='store_true',help='check: also upload, verify and delete a probe file')
     a.add_argument('--ai',action='store_true',help='check: also send one tiny request to the AI provider')
@@ -1161,6 +1198,7 @@ def main():
         else: print(json.dumps({'telegram':tg,'rss':rss},indent=2,ensure_ascii=False))
     elif args.command=='demo': demo(args.format or 'carousel')
     elif args.command=='refresh-audio': refresh_audio()
+    elif args.command=='pin-latest': pin_latest()
     elif args.command=='telegram-setup':
         if not env('SUPABASE_URL').startswith('https://'): raise SystemExit('Set SUPABASE_URL')
         print(json.dumps(review.setup(env('SUPABASE_URL').rstrip('/')+'/functions/v1/telegram-review'),indent=2))

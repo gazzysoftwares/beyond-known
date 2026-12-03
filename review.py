@@ -96,6 +96,16 @@ def post_to_channel(urls, caption_text, fmt):
     return str(first)
 
 
+def pin(message_id, previous=None):
+    """Pin our post in the channel (silently) and unpin the previous one, so only the latest is pinned.
+    Telegram requires the bot's 'Edit messages' admin right to pin in a channel."""
+    chat = channel()
+    call('pinChatMessage', {'chat_id': chat, 'message_id': int(message_id), 'disable_notification': 'true'}, timeout=20)
+    if previous and str(previous) != str(message_id):
+        try: call('unpinChatMessage', {'chat_id': chat, 'message_id': int(previous)}, timeout=20)
+        except RuntimeError: pass  # already unpinned or deleted
+
+
 def find_in_channel(want_head, after_id, span=30, head=lambda t: ' '.join(str(t or '').split())[:60].casefold()):
     """Find our post in the channel. Bots never receive their own channel posts as updates, so look
     directly: forward each message after the last known one (silently) to the admin chat, compare
@@ -164,6 +174,8 @@ def setup(function_url):
         chat = call('getChat', {'chat_id': channel()})
         member = call('getChatMember', {'chat_id': chat['id'], 'user_id': me['id']})
         can_post = member.get('status') == 'creator' or (member.get('status') == 'administrator' and member.get('can_post_messages', chat.get('type') != 'channel'))
-        out['channel'] = {'title': chat.get('title'), 'type': chat.get('type'), 'id': chat['id'], 'bot_status': member.get('status'), 'can_post': bool(can_post)}
+        can_pin = member.get('status') == 'creator' or (member.get('status') == 'administrator' and bool(member.get('can_edit_messages')))
+        out['channel'] = {'title': chat.get('title'), 'type': chat.get('type'), 'id': chat['id'], 'bot_status': member.get('status'), 'can_post': bool(can_post), 'can_pin': bool(can_pin)}
+        if not can_pin: out['channel']['pin_fix'] = 'Give @' + me.get('username', '') + ' the "Edit messages of others" admin right in the channel so it can pin posts'
         if not can_post: out['channel']['fix'] = 'Add @' + me.get('username', '') + ' as an administrator of the channel with "Post messages" permission'
     return out

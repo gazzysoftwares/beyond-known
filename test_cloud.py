@@ -242,8 +242,9 @@ class ReviewFlowTests(unittest.TestCase):
         self.sent = []
         self.send = patch.object(main.review, 'send_review', side_effect=lambda *a, **k: self.sent.append(a)); self.send.start()
         self.note = patch.object(main.review, 'notify'); self.note.start()
+        self.pin = patch.object(main.review, 'pin'); self.pinned = self.pin.start()
     def tearDown(self):
-        self.note.stop(); self.send.stop(); self.tg.stop(); DailyRunTests.tearDown(self)
+        self.pin.stop(); self.note.stop(); self.send.stop(); self.tg.stop(); DailyRunTests.tearDown(self)
     def store(self): return store.open_store(Path(self.dir.name))
 
     def test_draft_waits_for_approval_then_posts_exact_files(self):
@@ -286,6 +287,19 @@ class ReviewFlowTests(unittest.TestCase):
         j = self.job(); self.assertEqual((j['status'], j['telegram_post']), ('published', '701'))
         self.assertEqual(posts[0][0], j['media_urls']); self.assertIn('Sources:', posts[0][1])
         self.assertEqual(sorted(self.host.deleted), sorted(self.host.uploaded))
+
+    def test_new_channel_post_is_pinned_and_previous_unpinned(self):
+        with patch.dict(os.environ, {'AUTO_PUBLISH': 'false', 'TELEGRAM_POST_CHAT_ID': '@thebeyondknown'}),              patch.object(main.review, 'post_to_channel', return_value='31'):
+            st = self.store(); st.set_setting('channel_pinned', '11'); st.close()
+            main.daily(); self.approve(); main.daily()
+        self.pinned.assert_called_once_with('31', '11')
+        st = self.store(); self.assertEqual(st.get_setting('channel_pinned')['value'], '31'); st.close()
+
+    def test_pin_failure_never_fails_the_post(self):
+        self.pinned.side_effect = RuntimeError('Telegram pinChatMessage failed: HTTP 400 not enough rights')
+        with patch.dict(os.environ, {'AUTO_PUBLISH': 'false', 'TELEGRAM_POST_CHAT_ID': '@thebeyondknown'}),              patch.object(main.review, 'post_to_channel', return_value='32'):
+            main.daily(); self.approve(); main.daily()
+        self.assertEqual(self.job()['status'], 'published')
 
     def test_instagram_failure_after_channel_post_never_reposts_channel(self):
         posts, ig = [], FakeIG()
@@ -435,7 +449,7 @@ class MusicTests(unittest.TestCase):
         self.assertEqual([x['url'] for x in c], ['https://cdn.freesound.org/previews/1/a-hq.mp3'])  # vocals, Jamendo, NC, too short dropped
 
     def test_mood_defaults_and_setting(self):
-        with patch.object(music, 'search', return_value=[]) as srch, tempfile.TemporaryDirectory() as d:
+        with patch.object(music, 'search', return_value=[]) as srch, patch.object(music, 'library', return_value=[]), tempfile.TemporaryDirectory() as d:
             self.assertIsNone(music.choose([], 'Cybersecurity', 30, d))
         self.assertIn('dark electronic music', [c[0][0] for c in srch.call_args_list])
         with patch.dict(os.environ, {'MUSIC': ''}): self.assertFalse(music.enabled(False)); self.assertTrue(music.enabled(True))
@@ -469,6 +483,26 @@ class MusicTests(unittest.TestCase):
                 with patch.dict(os.environ, {'MUSIC': setting}), patch.object(music, 'choose', return_value=None):
                     main.add_music(p, video, d, True)
                 self.assertTrue(main.has_audio(video)); self.assertTrue(p['has_audio']); self.assertNotIn('music', p)
+
+    def test_library_matches_the_story_and_rotates(self):
+        lib = music.library()
+        self.assertGreaterEqual(len(lib), 15)
+        self.assertTrue(all(t['license'] == 'by' and t['url'].startswith('https://upload.wikimedia.org/') for t in lib))
+        self.assertTrue(all(main.images.credits.link(t['landing'], main.images.credits.LANDING_HOSTS) for t in lib))  # credit links survive sanitising
+        cyber = music.pick_from_library(['dark electronic suspense'], 'Cybersecurity')[0]
+        self.assertTrue({'dark', 'tense', 'suspense'} & set(cyber['moods']))
+        space = music.pick_from_library(['space ambient music'], 'Space')[0]
+        self.assertIn('space', space['moods'])
+        again = music.pick_from_library(['space ambient music'], 'Space', recent=[space['id']])[0]
+        self.assertNotEqual(again['id'], space['id'])  # recently used tracks are skipped
+
+    @unittest.skipUnless(__import__('shutil').which('ffmpeg'), 'needs FFmpeg')
+    def test_best_start_finds_the_loud_part(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            t = Path(d) / 't.wav'  # 30 s quiet intro, then 30 s loud section
+            subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'sine=f=220:d=60', '-af', "volume='if(lt(t,30),0.02,0.9)':eval=frame", str(t)], check=True)
+            self.assertGreaterEqual(music.best_start(t, 20), 28)
 
     def test_music_problems_keep_the_reel_silent(self):
         p = {'category': 'Space', 'slides': [{'heading': 'H', 'body': 'B'}]}

@@ -97,8 +97,53 @@ def download(url, folder):
     return path
 
 
-def choose(moods, category, seconds, folder):
-    """Return (local audio path, metadata) or None. Tries the best few matches."""
+LIBRARY_FILE = Path(__file__).with_name('music_library.json')
+CATEGORY_TAGS = {
+    'Space': ['space', 'wonder', 'cinematic', 'ambient'], 'Cybersecurity': ['dark', 'tense', 'suspense', 'cyber', 'mystery'],
+    'AI': ['ai', 'tech', 'modern', 'electronic'], 'Technology': ['tech', 'modern', 'upbeat', 'electronic'],
+    'Physics': ['curious', 'thoughtful', 'physics', 'wonder'], 'Math': ['math', 'thoughtful', 'piano', 'curious'],
+    'Biology': ['nature', 'biology', 'gentle', 'discovery'], 'Earth & Climate': ['nature', 'climate', 'serious', 'reflective'],
+    'Health & Mind': ['mind', 'calm', 'health', 'piano'],
+}
+
+
+def library():
+    import json
+    try: return json.loads(LIBRARY_FILE.read_text(encoding='utf-8'))
+    except Exception as e:
+        LOG.warning('Music library unavailable (%s)', type(e).__name__); return []
+
+
+def pick_from_library(moods, category, recent=()):
+    """Best curated track for the story: mood words from the AI plus the niche's typical moods;
+    tracks used recently are skipped so the channel doesn't repeat itself."""
+    want = words(' '.join(moods or [])) | set(CATEGORY_TAGS.get(category, ['calm', 'ambient']))
+    scored = []
+    for t in library():
+        if t.get('id') in recent or t.get('license') not in LICENSES: continue
+        tags = set(t.get('moods') or [])
+        scored.append((3 * len(want & tags) + len(set(CATEGORY_TAGS.get(category, [])) & tags), t.get('energy', 2), t))
+    scored.sort(key=lambda x: (-x[0], -x[1]))
+    return [t for score, _, t in scored if score > 0][:3]
+
+
+def choose(moods, category, seconds, folder, recent=()):
+    """Return (local audio path, metadata) or None: a curated track first, then an open search."""
+    for t in pick_from_library(moods, category, recent):
+        try: path = download(t['url'], folder)
+        except Exception as e:
+            LOG.info('Skipped library track %s (%s)', t.get('id'), e); continue
+        meta = {'id': t['id'], 'title': credits.text(t['title'], 80), 'creator': credits.text(t['artist'], 60), 'license': t['license'],
+                'license_version': t.get('license_version', ''), 'license_url': credits.link(t.get('license_url'), credits.LICENSE_HOSTS),
+                'landing': credits.link(t.get('landing'), credits.LANDING_HOSTS), 'source': 'library', 'query': ' '.join(moods or [category]),
+                'credit': credit({'title': t['title'], 'creator': t['artist'], 'license': t['license'], 'license_version': t.get('license_version', '')})}
+        LOG.info('Music (curated, for %r): %s', meta['query'], meta['credit'])
+        return path, meta
+    return search_choose(moods, category, seconds, folder)
+
+
+def search_choose(moods, category, seconds, folder):
+    """Open search (Freesound/Wikimedia) when the library has nothing suitable."""
     moods = [re.sub(r'[^\w\s-]', '', m)[:40] for m in (moods or []) if isinstance(m, str) and m.strip()][:2] + MOODS.get(category, ['ambient music'])
     pool = [c for c in candidates(moods, seconds) if c['_score'] >= 2][:3]
     if not pool:  # widen the search before giving up: any calm instrumental bed beats silence
@@ -118,6 +163,25 @@ def choose(moods, category, seconds, folder):
 BROAD = ['ambient music', 'calm instrumental music', 'cinematic ambient']
 
 
+def best_start(path, seconds):
+    """Where the reel's stretch of the track should begin: the most energetic window of `seconds`
+    (by EBU R128 momentary loudness), so reels open on the strong part, not a quiet intro."""
+    import math, subprocess
+    out = subprocess.run(['ffmpeg', '-hide_banner', '-nostats', '-i', str(path), '-af', 'ebur128', '-f', 'null', '-'],
+                         capture_output=True, text=True, timeout=120).stderr
+    pts = [(float(t), float(m)) for t, m in re.findall(r't:\s*([\d.]+)\s+TARGET:.*?M:\s*(-?[\d.]+|-inf)', out) if m != '-inf']
+    if not pts or pts[-1][0] <= seconds + 3: return 0.0
+    step = max(1, round(seconds / 0.1))  # samples are 100 ms apart
+    power = [10 ** (m / 10) for _, m in pts]
+    best, best_i, window = -1.0, 0, sum(power[:step])
+    last_start = pts[-1][0] - seconds - 2  # leave room for the fade-out inside the track
+    for i in range(0, len(power) - step):
+        if pts[i][0] > last_start: break
+        if window > best: best, best_i = window, i
+        window += power[i + step] - power[i]
+    return round(max(0.0, pts[best_i][0] - 0.4), 1)  # M is a 400 ms window ending at t
+
+
 def synth(path, seconds):
     """An original, licence-free ambient pad (generated here, so no credit or copyright question): a soft
     A-major chord with slow tremolo, low-passed, used when no suitable track can be found."""
@@ -130,13 +194,15 @@ def synth(path, seconds):
     return path
 
 
-def mix(video, audio, seconds, out):
-    """Lay the track under the reel: looped/trimmed to length, gentle fade in and out, AAC audio."""
+def mix(video, audio, seconds, out, start=0.0):
+    """Lay the track under the reel from `start` seconds: looped/trimmed to length, loudness-normalised,
+    quick fade in (the reel opens on the music) and a gentle fade out, AAC 44.1 kHz stereo."""
     import subprocess
     fade_out = max(0.0, seconds - 2.5)
-    subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', str(video), '-stream_loop', '-1', '-i', str(audio),
-                    '-filter_complex', f'[1:a]loudnorm=I=-18:TP=-2:LRA=11,afade=t=in:st=0:d=1.5,afade=t=out:st={fade_out:.2f}:d=2.5[a]',  # every track at a consistent, comfortable loudness
-                    '-map', '0:v', '-map', '[a]', '-t', f'{seconds:.2f}', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2',  # Instagram: max 48 kHz, stereo
-                   
+    seek = ['-ss', f'{start:.1f}'] if start else []
+    subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', str(video), *seek, '-stream_loop', '-1', '-i', str(audio),
+                    '-filter_complex', f'[1:a]loudnorm=I=-18:TP=-2:LRA=11,afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out:.2f}:d=2.5[a]',
+                    '-map', '0:v', '-map', '[a]', '-t', f'{seconds:.2f}', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k',
+                    '-ar', '44100', '-ac', '2',  # Instagram: max 48 kHz, stereo
                     '-movflags', '+faststart', str(out)], check=True)
     return out

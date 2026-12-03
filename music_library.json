@@ -1,0 +1,383 @@
+[
+ {
+  "id": "healing",
+  "title": "Healing",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/us/deed.en/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Healing_%28Kevin_MacLeod%29_%28ISRC_USUAN1200048%29.oga",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/a/af/Healing_%28Kevin_MacLeod%29_%28ISRC_USUAN1200048%29.oga",
+  "duration": 520,
+  "moods": [
+   "ambient",
+   "calm",
+   "health",
+   "mind",
+   "meditative"
+  ],
+  "energy": 1
+ },
+ {
+  "id": "meditation-impromptu-02",
+  "title": "Meditation Impromptu 02",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Kevin_MacLeod_-_02_-_Meditation_Impromptu_02.ogg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/e/e8/Kevin_MacLeod_-_02_-_Meditation_Impromptu_02.ogg",
+  "duration": 249,
+  "moods": [
+   "piano",
+   "calm",
+   "reflective",
+   "math",
+   "mind"
+  ],
+  "energy": 1
+ },
+ {
+  "id": "impact-moderato",
+  "title": "Impact Moderato",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Kevin_MacLeod_-_03_-_Impact_Moderato.ogg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/a/a6/Kevin_MacLeod_-_03_-_Impact_Moderato.ogg",
+  "duration": 76,
+  "moods": [
+   "intense",
+   "driving",
+   "dramatic",
+   "cinematic",
+   "breakthrough"
+  ],
+  "energy": 3
+ },
+ {
+  "id": "the-forest-and-the-trees",
+  "title": "The Forest and the Trees",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Kevin_MacLeod_-_The_Forest_and_the_Trees.ogg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/4/46/Kevin_MacLeod_-_The_Forest_and_the_Trees.ogg",
+  "duration": 94,
+  "moods": [
+   "nature",
+   "gentle",
+   "biology",
+   "climate",
+   "calm"
+  ],
+  "energy": 1
+ },
+ {
+  "id": "faster-does-it",
+  "title": "Faster Does It",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Kevin_MacLeod_-_Faster_Does_It.ogg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/0/07/Kevin_MacLeod_-_Faster_Does_It.ogg",
+  "duration": 182,
+  "moods": [
+   "upbeat",
+   "energetic",
+   "tech",
+   "fun",
+   "positive"
+  ],
+  "energy": 3
+ },
+ {
+  "id": "eastminster",
+  "title": "Eastminster",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Kevin_MacLeod_-_Eastminster.ogg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/c/c2/Kevin_MacLeod_-_Eastminster.ogg",
+  "duration": 405,
+  "moods": [
+   "cinematic",
+   "grand",
+   "history",
+   "dramatic",
+   "space"
+  ],
+  "energy": 2
+ },
+ {
+  "id": "bathed-in-the-light",
+  "title": "Bathed in the Light",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Kevin_MacLeod_-_Bathed_in_the_Light.ogg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/e/e6/Kevin_MacLeod_-_Bathed_in_the_Light.ogg",
+  "duration": 166,
+  "moods": [
+   "uplifting",
+   "hopeful",
+   "discovery",
+   "inspiring",
+   "calm"
+  ],
+  "energy": 2
+ },
+ {
+  "id": "as-i-figure",
+  "title": "As I Figure",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Kevin_MacLeod_-_As_I_Figure.ogg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/b/b9/Kevin_MacLeod_-_As_I_Figure.ogg",
+  "duration": 217,
+  "moods": [
+   "thoughtful",
+   "math",
+   "physics",
+   "curious",
+   "calm"
+  ],
+  "energy": 2
+ },
+ {
+  "id": "dd-groove",
+  "title": "DD Groove",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Kevin_MacLeod_-_04_-_DD_Groove.ogg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/8/85/Kevin_MacLeod_-_04_-_DD_Groove.ogg",
+  "duration": 221,
+  "moods": [
+   "groove",
+   "electronic",
+   "tech",
+   "ai",
+   "modern"
+  ],
+  "energy": 2
+ },
+ {
+  "id": "nothing-broken",
+  "title": "Nothing Broken",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Kevin_MacLeod_-_Nothing_Broken.ogg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/4/4b/Kevin_MacLeod_-_Nothing_Broken.ogg",
+  "duration": 166,
+  "moods": [
+   "ambient",
+   "electronic",
+   "tech",
+   "calm",
+   "modern"
+  ],
+  "energy": 2
+ },
+ {
+  "id": "crunk-knight",
+  "title": "Crunk Knight",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Kevin_MacLeod_-_Crunk_Knight.ogg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/c/c5/Kevin_MacLeod_-_Crunk_Knight.ogg",
+  "duration": 232,
+  "moods": [
+   "beat",
+   "hiphop",
+   "energetic",
+   "tech",
+   "ai",
+   "bold"
+  ],
+  "energy": 3
+ },
+ {
+  "id": "relent",
+  "title": "Relent",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Kevin_MacLeod_-_Relent.ogg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/1/1d/Kevin_MacLeod_-_Relent.ogg",
+  "duration": 175,
+  "moods": [
+   "emotional",
+   "piano",
+   "reflective",
+   "serious",
+   "mind"
+  ],
+  "energy": 2
+ },
+ {
+  "id": "calmant",
+  "title": "Calmant",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Kevin_MacLeod_-_Calmant.ogg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/3/3c/Kevin_MacLeod_-_Calmant.ogg",
+  "duration": 204,
+  "moods": [
+   "calm",
+   "piano",
+   "mind",
+   "health",
+   "reflective"
+  ],
+  "energy": 1
+ },
+ {
+  "id": "off-to-osaka",
+  "title": "Off to Osaka",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Kevin_MacLeod_-_Off_to_Osaka.ogg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/5/52/Kevin_MacLeod_-_Off_to_Osaka.ogg",
+  "duration": 110,
+  "moods": [
+   "upbeat",
+   "tech",
+   "modern",
+   "positive",
+   "ai"
+  ],
+  "energy": 3
+ },
+ {
+  "id": "silver-blue-light",
+  "title": "Silver Blue Light",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Kevin_MacLeod_-_Silver_Blue_Light.ogg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/8/85/Kevin_MacLeod_-_Silver_Blue_Light.ogg",
+  "duration": 350,
+  "moods": [
+   "space",
+   "ambient",
+   "calm",
+   "cinematic",
+   "wonder"
+  ],
+  "energy": 1
+ },
+ {
+  "id": "ritual",
+  "title": "Ritual",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Kevin_MacLeod_-_Ritual.ogg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/b/bc/Kevin_MacLeod_-_Ritual.ogg",
+  "duration": 264,
+  "moods": [
+   "dark",
+   "tense",
+   "mystery",
+   "cyber",
+   "suspense"
+  ],
+  "energy": 2
+ },
+ {
+  "id": "tranquility",
+  "title": "Tranquility",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Kevin_MacLeod_-_Tranquility.ogg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/3/3d/Kevin_MacLeod_-_Tranquility.ogg",
+  "duration": 987,
+  "moods": [
+   "calm",
+   "ambient",
+   "nature",
+   "mind",
+   "space"
+  ],
+  "energy": 1
+ },
+ {
+  "id": "rites",
+  "title": "Rites",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Kevin_MacLeod_-_Rites.ogg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/d/d8/Kevin_MacLeod_-_Rites.ogg",
+  "duration": 127,
+  "moods": [
+   "dark",
+   "tense",
+   "dramatic",
+   "cyber",
+   "suspense"
+  ],
+  "energy": 3
+ },
+ {
+  "id": "snow-drop",
+  "title": "Snow Drop",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Kevin_MacLeod_-_Snow_Drop.ogg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/3/3a/Kevin_MacLeod_-_Snow_Drop.ogg",
+  "duration": 278,
+  "moods": [
+   "ambient",
+   "gentle",
+   "wonder",
+   "space",
+   "calm"
+  ],
+  "energy": 1
+ },
+ {
+  "id": "autumn-day",
+  "title": "Autumn Day",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Kevin_MacLeod_-_Autumn_Day.ogg",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/5/59/Kevin_MacLeod_-_Autumn_Day.ogg",
+  "duration": 185,
+  "moods": [
+   "gentle",
+   "piano",
+   "reflective",
+   "nature",
+   "calm"
+  ],
+  "energy": 1
+ }
+]

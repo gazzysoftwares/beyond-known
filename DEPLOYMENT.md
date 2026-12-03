@@ -102,6 +102,7 @@ With the GitHub CLI (it prompts for the value, so it never appears in shell hist
   - `run`: the full daily job. Drafts (`output/`) are kept as a 3-day artifact for review. The optional
     `day` input (e.g. `2000-01-01`) runs against a test day instead of today; scheduled runs ignore it.
   - `telegram-setup`: connects the review bot (see "Telegram review" below).
+- Each new channel post is pinned (silently) and the previous one unpinned (`TELEGRAM_PIN=false` turns it off). The bot needs the "Edit messages of others" admin right in the channel; `telegram-setup` reports `can_pin`. `mode: pin-latest` pins the latest post by hand.
 - `.github/workflows/ci.yml`: offline unit tests plus a demo carousel/reel render on every push. Needs no secrets.
 
 Speed: sparse checkout, a pip cache, no Playwright/browser download, and FFmpeg/DejaVu are
@@ -213,7 +214,7 @@ When a guard trips, the run stops with `QuotaExceeded` and resumes automatically
 | Supabase Edge Functions | 500,000 invocations/month, 150 s wall clock, 2 s CPU per request, 100 functions on Free | One invocation per button tap. [pricing](https://supabase.com/pricing), [limits](https://supabase.com/docs/guides/functions/limits) |
 | Telegram Bot API | Free | Webhook replies can carry one API call (used to answer the tap). [docs](https://core.telegram.org/bots/api#making-requests-when-getting-updates) |
 | Openverse API | No key needed; measured anonymous limits 100 requests/minute, 1,000/day (response headers, 2026-11-30) | Up to 3 searches per draft (2–3 AI-suggested queries); candidates are ranked by title/tag match to the story, then the AI picks one (Gemini sees thumbnails) or rejects all, in which case the built-in artwork is used. Only `cc0`, `pdm` and `by` licences are requested; the credit goes on the cover slide and in the caption. |
-| Reel music | Openverse audio search (no key) → Freesound HQ previews and Wikimedia Commons; only CC0/public domain/CC BY, instrumental preferred, credited in the caption. Jamendo refuses automated downloads and is not used. Instagram's own music library can't be used through the API. `MUSIC=auto` (default) adds music only when Telegram review is on. |
+| Reel music | 1) a curated library of 20 Kevin MacLeod tracks on Wikimedia Commons (`music_library.json`, CC BY 3.0, credited), matched to the story's mood and niche and rotated so recent tracks aren't repeated; the reel starts at the track's most energetic section. 2) otherwise Openverse audio search (Freesound/Wikimedia, CC0/CC BY). 3) otherwise an original generated ambient pad. Every reel has audio, loudness-normalised. Instagram's own trending-music library can't be used through the API, and uploading copyrighted songs gets reels muted. |
 | Instagram API | 100 API-published posts per rolling 24 h (the carousel section of the same page says 50) | `content_publishing_limit` is checked before every publish. [docs](https://developers.facebook.com/docs/instagram-platform/content-publishing/) |
 | Vercel Hobby / Netlify Free | Optional dashboard hosting only | Vercel Hobby has historically been limited to personal, non-commercial use; the current Hobby page did not state this, so treat it as unconfirmed and check before commercial use. Netlify Free: 300 credits; commercial use and overage behaviour not confirmed. |
 
