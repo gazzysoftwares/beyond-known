@@ -104,6 +104,7 @@ jobs:
             review.py
             images.py
             music.py
+            credits.py
             editorial.md
             requirements.txt
           sparse-checkout-cone-mode: false

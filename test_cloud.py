@@ -465,6 +465,23 @@ class MusicTests(unittest.TestCase):
         self.assertNotIn('music', p)
 
 
+class CreditSanitisingTests(unittest.TestCase):
+    def test_third_party_metadata_cannot_inject_mentions_tags_or_links(self):
+        r = {'title': 'Calm #ad loop @spammer', 'creator': 'DJ @promo visit https://evil.example/x or bit.ly/abc #follow', 'license': 'by',
+             'license_version': '4.0"; DROP', 'license_url': 'https://evil.example/cc', 'foreign_landing_url': 'http://freesound.org/s/1',
+             'url': 'https://cdn.freesound.org/previews/1/a-hq.mp3', '_query': 'q'}
+        for mod in (music, main.images):
+            c = mod.credit(r)
+            for bad in ('@', '#', 'http', 'evil', 'bit.ly', 'DROP'): self.assertNotIn(bad, c, (mod.__name__, c))
+        m = main.images.meta(dict(r, url='https://x/i.jpg'), 'ai')
+        self.assertEqual((m['license_url'], m['landing']), ('', ''))  # wrong host / not https -> dropped
+        good = main.images.meta(dict(r, url='https://x/i.jpg', license_url='https://creativecommons.org/licenses/by/4.0/',
+                                     foreign_landing_url='https://www.flickr.com/photos/a/1'), 'ai')
+        self.assertEqual(good['license_url'], 'https://creativecommons.org/licenses/by/4.0/'); self.assertEqual(good['landing'], 'https://www.flickr.com/photos/a/1')
+        cap = main.caption({'caption': 'C', 'sources': [], 'hashtags': ['#Space'], 'image': m, 'music': {'credit': music.credit(r), 'landing': '', 'license_url': ''}})
+        self.assertEqual(cap.count('#'), 1); self.assertNotIn('@', cap)
+
+
 class TelegramClientTests(unittest.TestCase):
     def test_connection_errors_never_expose_the_token(self):
         token = '123456:' + 'S' * 35

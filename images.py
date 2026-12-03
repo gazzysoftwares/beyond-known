@@ -9,6 +9,7 @@ from __future__ import annotations
 import io, logging, os, re, time
 from urllib.parse import urlparse
 import requests
+import credits
 from PIL import Image
 
 LOG = logging.getLogger('beyond-known')
@@ -31,11 +32,14 @@ def enabled(reviewing=False):
 
 
 def credit(r):
-    lic = LICENSES.get(r.get('license', ''), r.get('license', '').upper())
-    version = f" {r['license_version']}" if r.get('license_version') and r.get('license') == 'by' else ''
-    who = f" by {r['creator']}" if r.get('creator') else ''
-    title = plain(r.get('title') or '')[:80] or 'Image'
-    return plain(f'"{title}"{who}, {lic}{version}')
+    lic = LICENSES.get(r.get('license', ''), 'CC')
+    ver = re.sub(r'[^0-9.]', '', str(r.get('license_version') or ''))[:5]
+    ver = f" {ver}" if ver and r.get('license') == 'by' else ''
+    creator = credits.text(r.get('creator'), 60)
+    who = f" by {creator}" if creator else ''
+    title = credits.text(r.get('title'), 80) or 'Image'
+    return f'"{title}"{who}, {lic}{ver}'
+
 
 
 def plain(text):
@@ -83,9 +87,9 @@ def describe(r):
 
 
 def meta(r, how):
-    return {'query': r.get('_query', ''), 'url': r['url'], 'landing': r.get('foreign_landing_url') or '', 'title': r.get('title') or '',
-            'creator': r.get('creator') or '', 'license': r.get('license'), 'license_version': r.get('license_version') or '',
-            'license_url': r.get('license_url') or '', 'source': r.get('source') or '', 'credit': credit(r), 'chosen_by': how}
+    return {'query': r.get('_query', ''), 'url': r['url'], 'landing': credits.link(r.get('foreign_landing_url'), credits.LANDING_HOSTS), 'title': credits.text(r.get('title'), 80),
+            'creator': credits.text(r.get('creator'), 60), 'license': r.get('license'), 'license_version': r.get('license_version') or '',
+            'license_url': credits.link(r.get('license_url'), credits.LICENSE_HOSTS), 'source': r.get('source') or '', 'credit': credit(r), 'chosen_by': how}
 
 
 def candidates(queries, topic, keep=8):

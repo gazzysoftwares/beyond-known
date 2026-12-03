@@ -10,6 +10,7 @@ import logging, os, re, tempfile, time
 from pathlib import Path
 from urllib.parse import urlparse
 import requests
+import credits
 
 LOG = logging.getLogger('beyond-known')
 SEARCH = 'https://api.openverse.org/v1/audio/'
@@ -40,11 +41,14 @@ def describe(r): return ' '.join([r.get('title') or ''] + [t.get('name', '') for
 
 
 def credit(r):
-    lic = LICENSES.get(r.get('license', ''), r.get('license', '').upper())
-    ver = f" {r['license_version']}" if r.get('license_version') and r.get('license') == 'by' else ''
-    who = f" by {r['creator']}" if r.get('creator') else ''
-    title = re.sub(r'\s+', ' ', re.sub(r'[^\w\s.,:;\'"()&/!?+\-]', '', r.get('title') or 'Track')).strip()[:80] or 'Track'
+    lic = LICENSES.get(r.get('license', ''), 'CC')
+    ver = re.sub(r'[^0-9.]', '', str(r.get('license_version') or ''))[:5]
+    ver = f" {ver}" if ver and r.get('license') == 'by' else ''
+    creator = credits.text(r.get('creator'), 60)
+    who = f" by {creator}" if creator else ''
+    title = credits.text(r.get('title'), 80) or 'Track'
     return f'"{title}"{who}, {lic}{ver}'
+
 
 
 def search(query, page_size=20):
@@ -100,8 +104,8 @@ def choose(moods, category, seconds, folder):
         try: path = download(r['url'], folder)
         except Exception as e:
             LOG.info('Skipped music %s (%s)', urlparse(r.get('url', '')).hostname, e); continue
-        meta = {'title': r.get('title') or '', 'creator': r.get('creator') or '', 'license': r.get('license'), 'license_version': r.get('license_version') or '',
-                'license_url': r.get('license_url') or '', 'landing': r.get('foreign_landing_url') or '', 'source': r.get('source') or '',
+        meta = {'title': credits.text(r.get('title'), 80), 'creator': credits.text(r.get('creator'), 60), 'license': r.get('license'), 'license_version': r.get('license_version') or '',
+                'license_url': credits.link(r.get('license_url'), credits.LICENSE_HOSTS), 'landing': credits.link(r.get('foreign_landing_url'), credits.LANDING_HOSTS), 'source': r.get('source') or '',
                 'query': r['_query'], 'credit': credit(r)}
         LOG.info('Music (query %r): %s', meta['query'], meta['credit'])
         return path, meta
