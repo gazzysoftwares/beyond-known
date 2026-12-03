@@ -3,7 +3,7 @@ import json, os, sqlite3, tempfile, time, unittest, unittest.mock
 from pathlib import Path
 from unittest.mock import patch
 import os; os.environ['BK_NO_DOTENV']='1'
-import main, store, media
+import main, store, media, music
 
 
 class FakeHost:
@@ -420,6 +420,49 @@ class BasicFallbackTests(unittest.TestCase):
         with patch.dict(os.environ, {'CONTENT_MODE': 'basic', 'TELEGRAM_BOT_TOKEN': '', 'REQUIRE_APPROVAL': 'false'}), patch.object(main, 'ig', FakeIG()) as ig:
             with self.assertRaisesRegex(RuntimeError, 'need Telegram review'): main.daily()
         self.assertEqual(self.job()['status'], 'failed')
+
+
+class MusicTests(unittest.TestCase):
+    R = [{'url': 'https://cdn.freesound.org/previews/1/a-hq.mp3', 'title': 'Space ambient music', 'license': 'cc0', 'duration': 120000, 'tags': [{'name': 'instrumental'}]},
+         {'url': 'https://cdn.freesound.org/previews/2/b-hq.mp3', 'title': 'Space song with vocals', 'license': 'cc0', 'duration': 120000},
+         {'url': 'https://prod-1.storage.jamendo.com/?trackid=1', 'title': 'Space ambient', 'license': 'by', 'duration': 120000},
+         {'url': 'https://cdn.freesound.org/previews/3/c-hq.mp3', 'title': 'Space ambient', 'license': 'by-nc', 'duration': 120000},
+         {'url': 'https://upload.wikimedia.org/x/d.ogg', 'title': 'Glitch', 'license': 'by', 'duration': 5000}]
+
+    def test_only_safe_licensed_instrumental_tracks_from_allowed_hosts(self):
+        with patch.object(music, 'search', return_value=self.R):
+            c = music.candidates(['space ambient music'], 30)
+        self.assertEqual([x['url'] for x in c], ['https://cdn.freesound.org/previews/1/a-hq.mp3'])  # vocals, Jamendo, NC, too short dropped
+
+    def test_mood_defaults_and_setting(self):
+        with patch.object(music, 'search', return_value=[]) as srch, tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(music.choose([], 'Cybersecurity', 30, d))
+        self.assertIn('dark electronic music', [c[0][0] for c in srch.call_args_list])
+        with patch.dict(os.environ, {'MUSIC': ''}): self.assertFalse(music.enabled(False)); self.assertTrue(music.enabled(True))
+
+    @unittest.skipUnless(__import__('shutil').which('ffmpeg'), 'needs FFmpeg')
+    def test_track_is_mixed_under_the_reel_with_the_right_length(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d); video, tone = d / 'reel.mp4', d / 'tone.mp3'
+            subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=black:s=320x568:d=6', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-an', str(video)], check=True)
+            subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2', str(tone)], check=True)
+            p = {'category': 'Space', 'slides': [{'heading': 'One two three', 'body': 'four five six'}], 'music_moods': ['space ambient']}
+            meta = {'credit': '"Tone" by Tester, CC0', 'landing': 'https://freesound.org/s/1/', 'license_url': ''}
+            with patch.dict(os.environ, {'MUSIC': 'true'}), patch.object(music, 'choose', return_value=(tone, meta)):
+                main.add_music(p, video, d, False)
+            probe = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type:format=duration', '-of', 'json', str(video)], capture_output=True, text=True).stdout
+            info = json.loads(probe)
+            self.assertIn('audio', [x['codec_type'] for x in info['streams']])  # 2 s tone looped under a 4 s scene
+            self.assertAlmostEqual(float(info['format']['duration']), main.slide_seconds(p['slides'][0]), delta=0.3)
+        self.assertEqual(p['music']['credit'], '"Tone" by Tester, CC0')
+        self.assertIn('Music: "Tone" by Tester, CC0', main.caption(dict(p, caption='C', sources=[], hashtags=['#Space'])))
+
+    def test_music_problems_keep_the_reel_silent(self):
+        p = {'category': 'Space', 'slides': [{'heading': 'H', 'body': 'B'}]}
+        with patch.dict(os.environ, {'MUSIC': 'true'}), patch.object(music, 'choose', side_effect=RuntimeError('boom')):
+            main.add_music(p, Path('missing.mp4'), Path('.'), False)
+        self.assertNotIn('music', p)
 
 
 class TelegramClientTests(unittest.TestCase):

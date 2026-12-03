@@ -51,6 +51,7 @@ def send_review(day, token, paths, caption_text, package, fmt, chat_id=None):
               + f"📝 Beyond Known draft for {day}\n{package.get('category', '')} · {package.get('topic', '')}\n"
               f"Fact-check: {(package.get('review') or {}).get('reason', '')}\n"
               + (f"Image: {image.get('credit', '')}\n" if image else '')
+              + (f"Music: {(package.get('music') or {}).get('credit', '')}\n" if package.get('music') else '')
               + '\n— Caption —\n')
     footer = '\n\nApprove to post it at the next scheduled run (18:53 or 21:17 IST). No answer = not posted.'
     text = header + caption_text[:CAPTION_LIMIT - len(header) - len(footer)] + footer
