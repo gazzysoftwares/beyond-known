@@ -76,22 +76,20 @@ def channel():
     return c
 
 
-def post_to_channel(urls, caption_text, fmt):
-    """Post the approved, already-uploaded media (public URLs) to the channel. Returns the message id.
-    Short captions ride on the first photo; long ones (Telegram media caption limit 1024) follow as text."""
+def post_to_channel(urls, caption_html, fmt, photo_url=None):
+    """Post the approved draft to the channel in the house style: ONE image (the clean photo when there
+    is one, otherwise the cover slide) or the reel, with the HTML caption. Returns the message id.
+    A caption over Telegram's 1024-unit media limit follows as a separate message."""
     chat = channel()
-    short = fits_media_caption(caption_text)
+    short = fits_media_caption(caption_html)
+    cap = {'caption': caption_html, 'parse_mode': 'HTML'} if short else {}
     if fmt == 'reel':
-        msg = call('sendVideo', {'chat_id': chat, 'video': urls[0], 'supports_streaming': 'true', **({'caption': caption_text} if short else {})}, timeout=180)
-        first = msg['message_id']
+        first = call('sendVideo', {'chat_id': chat, 'video': urls[0], 'supports_streaming': 'true', **cap}, timeout=180)['message_id']
     else:
-        media = [{'type': 'photo', 'media': u} for u in urls[:10]]
-        if short: media[0]['caption'] = caption_text
-        first = call('sendMediaGroup', {'chat_id': chat, 'media': json.dumps(media)}, timeout=180)[0]['message_id']
+        first = call('sendPhoto', {'chat_id': chat, 'photo': photo_url or urls[0], **cap}, timeout=180)['message_id']
     if not short:
-        # The media is already public: record it even if the follow-up caption message fails, so a retry
-        # never posts the photos/video a second time.
-        try: call('sendMessage', {'chat_id': chat, 'text': caption_text[:CAPTION_LIMIT], 'disable_web_page_preview': 'true'})
+        # The media is already public: record it even if the follow-up caption message fails.
+        try: call('sendMessage', {'chat_id': chat, 'text': caption_html[:CAPTION_LIMIT], 'parse_mode': 'HTML', 'disable_web_page_preview': 'true'})
         except RuntimeError as e: notify(f'⚠️ Channel post went out, but its caption message failed ({e}). Add the caption by hand if needed.'[:300])
     return str(first)
 

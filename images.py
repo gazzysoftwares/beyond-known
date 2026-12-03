@@ -73,7 +73,7 @@ def download(url):
     im = Image.open(io.BytesIO(bytes(data)))
     im.verify()  # structural check on untrusted bytes
     im = Image.open(io.BytesIO(bytes(data)))
-    if im.width < 800 or im.height < 600: raise ValueError('image too small')
+    if im.width < 1000 or im.height < 900: raise ValueError('image too small for a sharp 1080x1350 cover')
     return im.convert('RGB')
 
 
@@ -92,26 +92,68 @@ def meta(r, how):
             'license_url': credits.link(r.get('license_url'), credits.LICENSE_HOSTS), 'source': r.get('source') or '', 'credit': credit(r), 'chosen_by': how}
 
 
-def candidates(queries, topic, keep=8):
-    """Search each query, drop unsafe/unusable results, and rank the rest by how well their title and
-    tags match the story (plus a small bonus for a shape that fills a 4:5 cover)."""
+NASA_SEARCH = 'https://images-api.nasa.gov/search'
+NASA_ONLY = re.compile(r'^(NASA|JPL|Caltech|GSFC|JSC|KSC|MSFC|ARC|Ames|Goddard|Johnson|Kennedy|Marshall|Langley|Glenn|Armstrong|/|,|-|\s)+$', re.I)
+
+
+def nasa_search(query, page_size=15):
+    """NASA Image and Video Library (no key). Only items credited to NASA alone (public domain) are
+    kept; co-credited images (ESA, JAXA, universities with their own terms...) are skipped."""
+    r = requests.get(NASA_SEARCH, params={'q': query, 'media_type': 'image', 'page_size': page_size}, headers=UA, timeout=15)
+    r.raise_for_status()
+    out = []
+    for it in r.json().get('collection', {}).get('items', []):
+        m = (it.get('data') or [{}])[0]
+        credit_by = (m.get('photographer') or m.get('secondary_creator') or m.get('center') or 'NASA').strip()
+        nasa_id = m.get('nasa_id') or ''
+        if not re.fullmatch(r'[\w.-]+', nasa_id) or not NASA_ONLY.match(credit_by.replace('NASA', 'NASA ')): continue
+        out.append({'url': f'https://images-assets.nasa.gov/image/{nasa_id}/{nasa_id}~large.jpg',
+                    'alt_urls': [f'https://images-assets.nasa.gov/image/{nasa_id}/{nasa_id}~orig.jpg', f'https://images-assets.nasa.gov/image/{nasa_id}/{nasa_id}~medium.jpg'],
+                    'thumbnail': f'https://images-assets.nasa.gov/image/{nasa_id}/{nasa_id}~thumb.jpg',
+                    'title': m.get('title') or '', 'creator': credit_by, 'license': 'pdm', 'license_version': '',
+                    'license_url': '', 'foreign_landing_url': f'https://images.nasa.gov/details/{nasa_id}', 'source': 'nasa',
+                    'tags': [{'name': k} for k in (m.get('keywords') or [])[:12] if isinstance(k, str)]})
+    return out
+
+
+NASA_TOPICS = {'Space', 'Physics', 'Earth & Climate'}
+
+
+def candidates(queries, topic, keep=8, category=''):
+    """Search each query (NASA's public-domain library first for space/physics/Earth stories, then
+    Openverse), drop unsafe/unusable results, and rank the rest by how well their title and tags match
+    the story. Real NASA imagery gets a bonus: it is the actual subject, in high quality."""
     want = words(topic + ' ' + ' '.join(queries))
     seen, out = set(), []
     for q in [q for q in queries if q][:3]:
-        try: results = search(q[:80], page_size=20)
+        results = []
+        if category in NASA_TOPICS:
+            try: results += nasa_search(q[:80])
+            except Exception as e: LOG.warning('NASA image search unavailable for %r (%s)', q, type(e).__name__)
+        try: results += search(q[:80], page_size=20)
         except Exception as e:
-            LOG.warning('Image search unavailable for %r (%s)', q, type(e).__name__); continue
+            LOG.warning('Image search unavailable for %r (%s)', q, type(e).__name__)
+            if not results: continue
         for r in results:
             url = r.get('url') or ''
             if url in seen or urlparse(url).scheme != 'https' or r.get('license') not in LICENSES or AVOID.search(describe(r)): continue
             seen.add(url)
             w, h = r.get('width') or 0, r.get('height') or 0
-            if w and h and (w < 800 or h < 600): continue
+            if w and h and (w < 1000 or h < 900): continue  # sharp covers only
             overlap = len(want & words(describe(r)))
             shape = 1 if w and h and 0.6 <= h / w <= 1.4 else 0
-            out.append(dict(r, _query=q, _overlap=overlap, _score=3 * overlap + shape))
+            out.append(dict(r, _query=q, _overlap=overlap, _score=3 * overlap + shape + 2 * (r.get('source') == 'nasa')))
     out.sort(key=lambda r: -r['_score'])
     return out[:keep]
+
+
+def download_any(urls):
+    """First size that downloads within limits (NASA offers large, original and medium)."""
+    last = None
+    for u in urls:
+        try: return download(u)
+        except Exception as e: last = e
+    raise last or ValueError('no image URL')
 
 
 def thumbnail_b64(r, size=384):
@@ -133,14 +175,14 @@ def thumbnail_b64(r, size=384):
     except Exception: return None
 
 
-def choose(queries, topic, judge=None):
+def choose(queries, topic, judge=None, category=''):
     """Return (PIL image, metadata) or None. `judge(candidates)` (the AI) returns the index of the best
     candidate or -1 when none fits; without a verdict only clear keyword matches are used. Any
     failure means no photo: the cover falls back to the built-in artwork."""
     if isinstance(queries, str): queries = [queries]
     queries = [plain(q)[:60] for q in queries if isinstance(q, str) and q.strip()]
     if not queries: return None
-    cands = candidates(queries, topic)
+    cands = candidates(queries, topic, category=category)
     if not cands:
         LOG.info('No openly licensed image candidates for %s; using the built-in artwork', queries); return None
     how, order = 'keywords', [c for c in cands if c['_overlap'] >= 2]
@@ -152,7 +194,7 @@ def choose(queries, topic, judge=None):
             if isinstance(pick, int) and 0 <= pick < len(cands[:6]): how, order = 'ai', [cands[pick]]
         except Exception as e: LOG.warning('Photo judging unavailable (%s); using keyword ranking', type(e).__name__)
     for r in order[:3]:
-        try: im = download(r['url'])
+        try: im = download_any([r['url']] + list(r.get('alt_urls') or []))
         except Exception as e:
             LOG.info('Skipped image %s (%s)', urlparse(r.get('url', '')).hostname, e); continue
         m = meta(r, how)

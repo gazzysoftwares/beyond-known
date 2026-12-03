@@ -123,6 +123,18 @@ and AI (Gemini, Groq) are all hosted, so the daily job runs with your laptop swi
 60-day inactivity rule can't switch the schedule off, and the daily database writes keep the free
 Supabase project from pausing.
 
+### Post style
+
+- **Telegram channel** (scihubAI-style): ONE image (the clean photo, or the reel) with an emoji + bold
+  headline, a 1-2 sentence summary with key phrases in bold, linked sources, credits and the channel tag.
+- **Instagram**: emoji headline, 2-3 short lines, a question to invite comments, source names, credits,
+  a follow line and 3-5 hashtags. 5 slides with short text (heading <= 55, body <= 120 characters).
+- **Images**: NASA's public-domain library first for space/physics/Earth stories (NASA-only credits),
+  then Openverse (CC0/CC BY). Minimum 1000x900 px so covers stay sharp; the AI judge (Gemini sees
+  thumbnails) rejects people, logos, text-heavy or off-topic images. The cover shows the photo vivid with
+  the text on a gradient; inner slides use the same photo blurred. Gemini image generation is not
+  available on the free tier (HTTP 429), so no AI illustrations are made.
+
 ### Running without AI
 
 Everything that decides what happens (schedule, order of steps, locks, quotas, validation, posting)

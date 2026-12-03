@@ -1,5 +1,5 @@
 """Offline tests for persistence, locking, idempotency, quotas, media cleanup and reconciliation."""
-import json, os, sqlite3, tempfile, time, unittest, unittest.mock
+import json, os, re, sqlite3, tempfile, time, unittest, unittest.mock
 from pathlib import Path
 from unittest.mock import patch
 import os; os.environ['BK_NO_DOTENV']='1'
@@ -281,11 +281,11 @@ class ReviewFlowTests(unittest.TestCase):
 
     def test_channel_only_posts_once_without_instagram(self):
         posts = []
-        with patch.dict(os.environ, {'AUTO_PUBLISH': 'false', 'TELEGRAM_POST_CHAT_ID': '@beyondknownchannel'}),              patch.object(main.review, 'post_to_channel', side_effect=lambda u, c, f: posts.append((u, c, f)) or str(700 + len(posts))):
+        with patch.dict(os.environ, {'AUTO_PUBLISH': 'false', 'TELEGRAM_POST_CHAT_ID': '@beyondknownchannel'}),              patch.object(main.review, 'post_to_channel', side_effect=lambda u, c, f, ph=None: posts.append((u, c, f)) or str(700 + len(posts))):
             main.daily(); self.approve(); main.daily(); main.daily()
         self.assertEqual(len(posts), 1)
         j = self.job(); self.assertEqual((j['status'], j['telegram_post']), ('published', '701'))
-        self.assertEqual(posts[0][0], j['media_urls']); self.assertIn('Sources:', posts[0][1])
+        self.assertEqual(posts[0][0], j['media_urls']); self.assertIn('<b>', posts[0][1]); self.assertIn('🔗', posts[0][1])
         self.assertEqual(sorted(self.host.deleted), sorted(self.host.uploaded))
 
     def test_new_channel_post_is_pinned_and_previous_unpinned(self):
@@ -303,7 +303,7 @@ class ReviewFlowTests(unittest.TestCase):
 
     def test_instagram_failure_after_channel_post_never_reposts_channel(self):
         posts, ig = [], FakeIG()
-        with patch.dict(os.environ, {'TELEGRAM_POST_CHAT_ID': '-1001234567890'}),              patch.object(main.review, 'post_to_channel', side_effect=lambda u, c, f: posts.append(1) or '55'), patch.object(main, 'ig', ig):
+        with patch.dict(os.environ, {'TELEGRAM_POST_CHAT_ID': '-1001234567890'}),              patch.object(main.review, 'post_to_channel', side_effect=lambda u, c, f, ph=None: posts.append(1) or '55'), patch.object(main, 'ig', ig):
             main.daily(); self.approve()
             with patch.object(main, 'create_container', side_effect=RuntimeError('Instagram HTTP 500')): main.daily()
             j = self.job(); self.assertEqual((j['status'], j['telegram_post']), ('approved', '55'))
@@ -519,7 +519,7 @@ class ReviewFixesTests(unittest.TestCase):
              'music': {'credit': '"M" by B, CC BY 4.0', 'landing': long_url, 'license_url': 'https://creativecommons.org/licenses/by/4.0/'}}
         cap = main.caption(p)
         self.assertLessEqual(len(cap), main.IG_CAPTION_LIMIT)
-        self.assertIn('Cover image: "T" by A', cap); self.assertIn('Music: "M" by B', cap)  # credits kept, links dropped
+        self.assertIn('Photo: "T" by A', cap); self.assertIn('Music: "M" by B', cap)  # credits kept, links dropped
         p['sources'] = [{'url': 'https://a.example/' + 'y' * 250}] * 6
         self.assertLessEqual(len(main.caption(p)), main.IG_CAPTION_LIMIT)  # story text shortened last
 
@@ -547,10 +547,10 @@ class ReviewFixesTests(unittest.TestCase):
         def call(method, data=None, files=None, timeout=60):
             calls.append(method)
             if method == 'sendMessage': raise RuntimeError('Telegram sendMessage failed: HTTP 429')
-            return [{'message_id': 77}]
+            return {'message_id': 77}
         with patch.dict(os.environ, {'TELEGRAM_POST_CHAT_ID': '@thebeyondknown'}), patch.object(main.review, 'call', side_effect=call):
             self.assertEqual(main.review.post_to_channel(['https://m/1.jpg'], 'x' * 1500, 'carousel'), '77')
-        self.assertEqual(calls, ['sendMediaGroup', 'sendMessage'])
+        self.assertEqual(calls, ['sendPhoto', 'sendMessage'])
 
     def test_telegram_caption_limit_counts_emoji_like_telegram(self):
         self.assertFalse(main.review.fits_media_caption('\U0001F680' * 600))  # 1200 UTF-16 units
@@ -598,13 +598,13 @@ class UnconfirmedAndHealthTests(unittest.TestCase):
 
     def unconfirmed_run(self, delivered):
         posts, ig = [], FakeIG()
-        def flaky(u, c, f):
+        def flaky(u, c, f, ph=None):
             posts.append(c)
             if len(posts) == 1:
                 raise main.review.TelegramUnconfirmed('Telegram sendMediaGroup not confirmed: ReadTimeout')
             return '502'
         def find(want, after):  # what a look into the channel finds
-            return 501 if delivered and want == main.head(posts[0]) else None
+            return 501 if delivered and want == main.head(re.sub(r'<[^>]+>', '', posts[0])) else None
         with patch.dict(os.environ, {'TELEGRAM_POST_CHAT_ID': '@thebeyondknown', 'CHANNEL_CONFIRM_MINUTES': '0'}), \
              patch.object(main.review, 'post_to_channel', side_effect=flaky), patch.object(main.review, 'find_in_channel', side_effect=find), \
              patch.object(main, 'ig', ig):
@@ -681,7 +681,8 @@ class CreditSanitisingTests(unittest.TestCase):
         self.assertEqual(main.images.credits.link('https://commons.wikimedia.org/wiki/File:A_b.ogg', main.images.credits.LANDING_HOSTS), 'https://commons.wikimedia.org/wiki/File:A_b.ogg')
         self.assertEqual(main.images.credits.link('https://freesound.org/people/a/sounds/1/', main.images.credits.LANDING_HOSTS), 'https://freesound.org/people/a/sounds/1/')
         cap = main.caption({'caption': 'C', 'sources': [], 'hashtags': ['#Space'], 'image': m, 'music': {'credit': music.credit(r), 'landing': '', 'license_url': ''}})
-        self.assertEqual(cap.count('#'), 1); self.assertNotIn('@', cap)
+        self.assertEqual(cap.count('#'), 1)
+        self.assertEqual(re.findall(r'@[\w.]+', cap), ['@the.beyond.known'])  # only our own handle
 
 
 class TelegramClientTests(unittest.TestCase):
@@ -758,7 +759,7 @@ class ImageTests(unittest.TestCase):
             paths = main.render(p, Path(d), 'carousel', PILImage.new('RGB', (1600, 1200), '#3355aa'))
             self.assertEqual(len(paths), len(p['slides']))
             first = PILImage.open(paths[0]); self.assertNotEqual(first.getpixel((540, 200)), PILImage.open(paths[1]).getpixel((540, 200)))
-        self.assertIn('Cover image: "Spiral galaxy" by NASA, CC0', main.caption(dict(p, sources=[{'url': 'https://a.example'}])))
+        self.assertIn('Photo: "Spiral galaxy" by NASA, CC0', main.caption(dict(p, sources=[{'url': 'https://a.example'}])))
 
 
 class MediaTests(unittest.TestCase):
