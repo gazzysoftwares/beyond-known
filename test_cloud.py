@@ -517,7 +517,7 @@ class AIProviderTests(unittest.TestCase):
     ENV = {'GEMINI_API_KEY': '', 'GEMINI_MODEL': '', 'AI_PROVIDER': 'auto', 'AI_MODEL': '', 'AI_BASE_URL': '', 'AI_API_KEY': ''}
     OPENAI = {'AI_BASE_URL': 'https://api.groq.example/openai/v1', 'AI_API_KEY': 'gk', 'AI_MODEL': 'llama-x'}
 
-    def setUp(self): main._GEMINI_MODEL.clear()
+    def setUp(self): main._GEMINI_MODEL.clear(); main.RUN['gemini_down'] = False
 
     def test_gemini_key_alone_is_enough(self):
         with patch.dict(os.environ, {**self.ENV, 'GEMINI_API_KEY': 'k'}):
@@ -613,6 +613,18 @@ class AIProviderTests(unittest.TestCase):
         self.assertEqual((len(calls['data']['evidence']), len(calls['data']['evidence'][0]['text'])), (40, 1200))
         self.assertEqual((len(calls['small']['evidence']), len(calls['small']['evidence'][0]['text'])), (20, 400))
         self.assertEqual([e['url'] for e in calls['small']['evidence']], [e['url'] for e in calls['data']['evidence'][:20]])
+
+    def test_gemini_is_skipped_for_the_rest_of_a_run_after_it_fails(self):
+        calls = []
+        def post(url, **kw):
+            calls.append(url)
+            if 'generativelanguage' in url: raise main.requests.ReadTimeout()
+            good = unittest.mock.Mock(ok=True); good.json.return_value = {'choices': [{'message': {'content': '{"ok": true}'}}]}; return good
+        with patch.dict(os.environ, {**self.ENV, **self.OPENAI, 'GEMINI_API_KEY': 'k', 'GEMINI_MODEL': 'gemini-x'}), patch.object(main.requests, 'post', side_effect=post), patch.object(main, 'gemini_models', return_value=['gemini-x']):
+            try:
+                self.assertEqual(main.ai('p', {}), {'ok': True}); self.assertEqual(main.ai('p', {}), {'ok': True})
+            finally: main.RUN['gemini_down'] = False
+        self.assertEqual(sum('generativelanguage' in u for u in calls), 1, calls)  # second request went straight to Groq
 
     def test_small_context_providers_get_compact_input(self):
         evidence = [{'kind': 'evidence', 'url': f'https://s{i}.example/a', 'text': 'x' * 3000} for i in range(60)]

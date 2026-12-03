@@ -6,7 +6,7 @@ excluded. Every failure returns None so the slide falls back to the built-in abs
 Openverse anonymous limits (measured from its response headers): 100 requests/minute, 1,000/day.
 """
 from __future__ import annotations
-import io, logging, os, re
+import io, logging, os, re, time
 from urllib.parse import urlparse
 import requests
 from PIL import Image
@@ -16,7 +16,8 @@ SEARCH = 'https://api.openverse.org/v1/images/'
 LICENSES = {'cc0': 'CC0', 'pdm': 'Public domain', 'by': 'CC BY'}
 MAX_BYTES = 12 * 1024 * 1024
 MAX_PIXELS = 40_000_000
-UA = {'User-Agent': 'BeyondKnownEditorial/1.0'}
+# Wikimedia and others throttle anonymous bots: identify the client and a public contact page.
+UA = {'User-Agent': 'BeyondKnownEditorial/1.0 (+https://t.me/thebeyondknown; one cover photo per day)'}
 # Results whose title/tags suggest people, faces or brands are skipped: a wrong person or a company
 # logo next to a breach story is a real risk (human review is the final check).
 AVOID = re.compile(r'\b(portrait|selfie|face|man|woman|girl|boy|people|person|ceo|logo|brand|trademark|headshot)\b', re.I)
@@ -51,7 +52,13 @@ def search(query, page_size=12):
 
 def download(url):
     if urlparse(url).scheme != 'https': raise ValueError('image URL is not https')
-    with requests.get(url, headers=UA, timeout=20, stream=True) as r:
+    for attempt in range(2):  # one polite retry when the host says "too many requests" / "busy"
+        r = requests.get(url, headers=UA, timeout=20, stream=True)
+        if r.status_code not in (429, 503) or attempt: break
+        try: wait = min(10, float(r.headers.get('retry-after') or 4))
+        except ValueError: wait = 4
+        r.close(); time.sleep(wait)
+    with r:
         r.raise_for_status()
         if not r.headers.get('content-type', '').lower().startswith(('image/jpeg', 'image/png', 'image/webp')): raise ValueError('not a JPEG/PNG/WebP image')
         data = bytearray()

@@ -5,7 +5,7 @@ make a draft, send it to you on Telegram for approval, post what you approved, w
 Supabase, delete temporary media, and exit.
 
 ```
-GitHub Actions (cron 07:23 / 13:23 / 15:47 UTC + manual dispatch, 20-min timeout, one run at a time)
+GitHub Actions (cron 05:23 / 13:23 / 15:47 UTC + manual dispatch, 20-min timeout, one run at a time)
   └─ python main.py run
        ├─ preflight: config, fonts, FFmpeg            (before claiming the day, so no attempt is wasted)
        ├─ publish drafts you APPROVED (exact uploaded files) · expire unanswered drafts (REVIEW_HOURS=36)
@@ -92,7 +92,7 @@ With the GitHub CLI (it prompts for the value, so it never appears in shell hist
 
 ## 3. Workflows
 
-- `.github/workflows/daily.yml`: runs at 07:23 UTC (12:53 IST: today's draft is made and sent for
+- `.github/workflows/daily.yml`: runs at 05:23 UTC (10:53 IST, early because GitHub often starts schedules 1-2 h late: today's draft is made and sent for
   review), 13:23 UTC (18:53 IST: posts it if approved) and 15:47 UTC (21:17 IST: backup, posts a late
   approval). Every run first publishes approved drafts, then makes today's draft if none exists; a run
   with nothing to do exits in seconds. Also on **Run workflow** (manual dispatch) with `mode`:

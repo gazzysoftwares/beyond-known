@@ -227,7 +227,7 @@ def ai(prompt, data, small=None, images=None):
     """`small` is a reduced version of `data` for providers with small free limits (Groq: 8K tokens/min);
     Gemini always gets the full `data`. `images` ([(label, base64 JPEG)]) are shown to Gemini only; other
     providers decide from `data` alone."""
-    providers=[p for p in ai_providers() if all(ai_config(p)[2:])]
+    providers=[p for p in ai_providers() if all(ai_config(p)[2:]) and not (p=='gemini' and RUN.get('gemini_down'))]
     if not providers: raise RuntimeError('Configure an AI provider: GEMINI_API_KEY (free tier) or AI_BASE_URL+AI_API_KEY+AI_MODEL')
     errors=[];capped=0
     for provider in providers:
@@ -270,6 +270,7 @@ def ai_call(provider, prompt, data, images=None):
                 if r.status_code not in (500,503) : break      # 429/404/400: move on to the next model
                 time.sleep(min(4*(attempt+1)**2,max(0,time_left()-30)))
             LOG.warning('%s',last)
+        RUN['gemini_down']=True  # overloaded/unreachable: skip Gemini for the rest of this run instead of waiting again
         raise AIHTTPError(last or 'Gemini: no model available')
     body={'model':model,'temperature':0.2,'response_format':{'type':'json_object'},
         'messages':[{'role':'system','content':system+'\nRespond with a single JSON object only.'},{'role':'user','content':user}]}
@@ -683,7 +684,7 @@ def judge_photos(cands, p):
     info=[{'id':i,'title':(c.get('title') or '')[:100],'tags':[t.get('name','') for t in (c.get('tags') or []) if isinstance(t,dict)][:12],
            'source':c.get('source',''),'search':c.get('_query','')} for i,c in enumerate(cands)]
     thumbs=[]
-    if (ai_providers() or [''])[0]=='gemini':
+    if (ai_providers() or [''])[0]=='gemini' and not RUN.get('gemini_down'):
         for i,c in enumerate(cands):
             b=images.thumbnail_b64(c)
             if b: thumbs.append((f'Image id {i}:',b))
@@ -813,7 +814,7 @@ def publish_approved(st, host, run_id, today):
     return False
 
 def daily(force_format=None):
-    started=time.monotonic();RUN['deadline']=started+limit('RUN_DEADLINE_MINUTES',17)*60
+    started=time.monotonic();RUN['deadline']=started+limit('RUN_DEADLINE_MINUTES',17)*60;RUN['gemini_down']=False
     day=run_day();fmt=resolve_format(force_format)
     preflight(fmt,need_ai=content_mode()!='basic')
     st=state_store.open_store(ROOT);st.check_schema();RUN['store']=st
@@ -902,7 +903,7 @@ def daily(force_format=None):
             LOG.removeHandler(buf);st.add_events(buf.events)
         except Exception as e: LOG.warning('Could not persist run summary: %s',e)
         finally:
-            LOG.removeHandler(buf);RUN.update(deadline=None,store=None,ig_token=None);st.close()
+            LOG.removeHandler(buf);RUN.update(deadline=None,store=None,ig_token=None,gemini_down=False);st.close()
 
 def check(fmt, media_roundtrip=False, ai_ping=False):
     """Validate configuration, database schema and quotas without generating or publishing anything."""
