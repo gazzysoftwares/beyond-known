@@ -478,6 +478,12 @@ class CreditSanitisingTests(unittest.TestCase):
         good = main.images.meta(dict(r, url='https://x/i.jpg', license_url='https://creativecommons.org/licenses/by/4.0/',
                                      foreign_landing_url='https://www.flickr.com/photos/a/1'), 'ai')
         self.assertEqual(good['license_url'], 'https://creativecommons.org/licenses/by/4.0/'); self.assertEqual(good['landing'], 'https://www.flickr.com/photos/a/1')
+        for bad in ('https://freesound.org/s/1 #follow @x', 'https://freesound.org/s/1?ref=@x', 'https://freesound.org/s/1#frag',
+                    'https://user@freesound.org/s/1', 'https://evil.example\@freesound.org/', 'https://freesound.org.evil.example/',
+                    'https://freesound.org:8443/s/1', 'https://fréesound.org/s/1', 'https://freesound.org/s/‮1'):
+            self.assertEqual(main.images.credits.link(bad, main.images.credits.LANDING_HOSTS), '', bad)
+        self.assertEqual(main.images.credits.link('https://commons.wikimedia.org/wiki/File:A_b.ogg', main.images.credits.LANDING_HOSTS), 'https://commons.wikimedia.org/wiki/File:A_b.ogg')
+        self.assertEqual(main.images.credits.link('https://freesound.org/people/a/sounds/1/', main.images.credits.LANDING_HOSTS), 'https://freesound.org/people/a/sounds/1/')
         cap = main.caption({'caption': 'C', 'sources': [], 'hashtags': ['#Space'], 'image': m, 'music': {'credit': music.credit(r), 'landing': '', 'license_url': ''}})
         self.assertEqual(cap.count('#'), 1); self.assertNotIn('@', cap)
 
