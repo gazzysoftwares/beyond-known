@@ -210,9 +210,7 @@ class DailyRunTests(unittest.TestCase):
 
     def test_failure_allows_one_retry_then_blocks(self):
         with patch.object(main, 'editorial', side_effect=ValueError('Editorial skip')), patch.object(main, 'ig', FakeIG()):
-            for _ in range(2):
-                with self.assertRaises(ValueError): main.daily()
-            main.daily()  # attempts exhausted: skipped without raising
+            for _ in range(3): main.daily()  # a skip is a judgement: no exception; one retry, then the day is done
         j = self.job(); self.assertEqual((j['status'], j['attempts']), ('failed', 2))
 
     def test_gemini_quota_blocks_extra_requests(self):
@@ -311,8 +309,10 @@ class ReviewFlowTests(unittest.TestCase):
         self.assertEqual(ig.published, []); self.assertEqual(self.job()['status'], 'rejected')
 
     def test_unanswered_draft_expires_and_media_is_deleted(self):
-        with patch.dict(os.environ, {'REVIEW_HOURS': '0'}), patch.object(main, 'ig', FakeIG()):
-            main.daily(); main.daily()
+        with patch.object(main, 'ig', FakeIG()):
+            main.daily()
+            st = self.store(); st.db.execute("UPDATE jobs SET review_deadline=?", ((store.utcnow() - main.dt.timedelta(minutes=1)).isoformat(),)); st.close()
+            main.daily()
         self.assertEqual(self.job()['status'], 'expired')
         self.assertEqual(sorted(self.host.deleted), sorted(self.host.uploaded))
         st = self.store(); self.assertEqual(st.review(self.sent[0][0], self.sent[0][1], 'approved'), 'expired'); st.close()
@@ -406,7 +406,7 @@ class BasicFallbackTests(unittest.TestCase):
 
     def test_ai_judgement_is_not_overridden(self):
         with patch.object(main, 'editorial', side_effect=ValueError('Fact-check gate rejected the draft')), patch.object(main, 'ig', FakeIG()):
-            with self.assertRaises(ValueError): main.daily()
+            main.daily()  # a rejected draft is not replaced by a basic card (and doesn't fail the run)
         self.assertEqual(self.job()['status'], 'failed'); self.assertEqual(self.sent, [])
         with patch.dict(os.environ, {'CONTENT_MODE': 'ai'}), patch.object(main, 'editorial', side_effect=RuntimeError('All AI providers failed')), patch.object(main, 'ig', FakeIG()):
             with self.assertRaises(RuntimeError): main.daily()
@@ -463,6 +463,84 @@ class MusicTests(unittest.TestCase):
         with patch.dict(os.environ, {'MUSIC': 'true'}), patch.object(music, 'choose', side_effect=RuntimeError('boom')):
             main.add_music(p, Path('missing.mp4'), Path('.'), False)
         self.assertNotIn('music', p)
+
+
+class ReviewFixesTests(unittest.TestCase):
+    def test_caption_never_exceeds_instagram_limit(self):
+        long_url = 'https://commons.wikimedia.org/wiki/File:' + 'x' * 250
+        p = {'caption': 'C' * 1200, 'hashtags': ['#Space'] * 5, 'sources': [{'url': 'https://a.example/' + 'y' * 200}] * 4,
+             'image': {'credit': '"T" by A, CC BY 4.0', 'landing': long_url, 'license_url': 'https://creativecommons.org/licenses/by/4.0/'},
+             'music': {'credit': '"M" by B, CC BY 4.0', 'landing': long_url, 'license_url': 'https://creativecommons.org/licenses/by/4.0/'}}
+        cap = main.caption(p)
+        self.assertLessEqual(len(cap), main.IG_CAPTION_LIMIT)
+        self.assertIn('Cover image: "T" by A', cap); self.assertIn('Music: "M" by B', cap)  # credits kept, links dropped
+        p['sources'] = [{'url': 'https://a.example/' + 'y' * 250}] * 6
+        self.assertLessEqual(len(main.caption(p)), main.IG_CAPTION_LIMIT)  # story text shortened last
+
+    def test_review_deadline_covers_next_publish_runs(self):
+        utc = main.dt.timezone.utc
+        late = main.dt.datetime(2026, 12, 3, 16, 0, tzinfo=utc)  # made by a delayed 21:17 IST run
+        self.assertGreaterEqual(main.review_deadline_from(late), main.dt.datetime(2026, 12, 4, 16, 30, tzinfo=utc))
+        early = main.dt.datetime(2026, 12, 3, 5, 30, tzinfo=utc)
+        self.assertEqual(main.review_deadline_from(early), early + main.dt.timedelta(hours=18))
+
+    def test_unusable_ai_reply_falls_through_to_next_provider(self):
+        env = {**AIProviderTests.ENV, **AIProviderTests.OPENAI, 'GEMINI_API_KEY': 'k', 'GEMINI_MODEL': 'g'}
+        blocked = unittest.mock.Mock(ok=True); blocked.json.return_value = {'promptFeedback': {'blockReason': 'SAFETY'}}
+        good = unittest.mock.Mock(ok=True); good.json.return_value = {'choices': [{'message': {'content': '{"ok": true}'}}]}
+        main.RUN['gemini_down'] = False
+        with patch.dict(os.environ, env), patch.object(main, 'gemini_models', return_value=['g']), patch.object(main.requests, 'post', side_effect=[blocked, good]):
+            self.assertEqual(main.ai('p', {}), {'ok': True})
+        listy = unittest.mock.Mock(ok=True); listy.json.return_value = {'choices': [{'message': {'content': '[1, 2]'}}]}
+        with patch.dict(os.environ, {**AIProviderTests.ENV, **AIProviderTests.OPENAI}), patch.object(main.requests, 'post', return_value=listy):
+            with self.assertRaisesRegex(RuntimeError, 'All AI providers failed'): main.ai('p', {})
+        main.RUN['gemini_down'] = False
+
+    def test_channel_post_is_recorded_even_if_caption_message_fails(self):
+        calls = []
+        def call(method, data=None, files=None, timeout=60):
+            calls.append(method)
+            if method == 'sendMessage': raise RuntimeError('Telegram sendMessage failed: HTTP 429')
+            return [{'message_id': 77}]
+        with patch.dict(os.environ, {'TELEGRAM_POST_CHAT_ID': '@thebeyondknown'}), patch.object(main.review, 'call', side_effect=call):
+            self.assertEqual(main.review.post_to_channel(['https://m/1.jpg'], 'x' * 1500, 'carousel'), '77')
+        self.assertEqual(calls, ['sendMediaGroup', 'sendMessage'])
+
+    def test_telegram_caption_limit_counts_emoji_like_telegram(self):
+        self.assertFalse(main.review.fits_media_caption('\U0001F680' * 600))  # 1200 UTF-16 units
+        self.assertTrue(main.review.fits_media_caption('a' * 1024))
+
+
+class LateApprovalTests(unittest.TestCase):
+    job = DailyRunTests.job
+    TG = ReviewFlowTests.TG
+    def setUp(self): ReviewFlowTests.setUp(self)
+    def tearDown(self): ReviewFlowTests.tearDown(self)
+    store = ReviewFlowTests.store
+
+    def test_late_approval_does_not_take_the_next_days_instagram_slot(self):
+        ig = FakeIG()
+        with patch.object(main, 'ig', ig): main.daily()
+        st = self.store(); st.review(self.sent[0][0], self.sent[0][1], 'approved')
+        st.claim('2000-01-01', 'old', 60, 2)  # an older approved draft (yesterday's late approval)
+        st.update_job('2000-01-01', 'old', status='approved', topic='Old', format='carousel', package=json.loads(json.dumps(PACKAGE)),
+                      media_urls=['https://media.example/old.jpg'], lease_expires=None,
+                      review_deadline=(store.utcnow() + main.dt.timedelta(hours=5)).isoformat())
+        st.close()
+        with patch.object(main, 'ig', ig): main.daily(); main.daily()
+        self.assertEqual(len(ig.published), 2)  # each day's own slot
+        st = self.store(); self.assertEqual(st.get_job('2000-01-01')['status'], 'published'); st.close()
+        self.assertEqual(self.job()['status'], 'published')
+
+    def test_retried_day_starts_with_a_clean_review(self):
+        with patch.object(main, 'ig', FakeIG()):
+            main.daily()
+            old_token = self.sent[0][1]
+            st = self.store(); st.db.execute("UPDATE jobs SET status='failed'"); st.close()  # attempt 1 failed after sending
+            with patch.object(main.review, 'send_review', side_effect=RuntimeError('Telegram down')):
+                with self.assertRaises(RuntimeError): main.daily()
+        st = self.store(); j = st.get_job(main.now().date().isoformat())
+        self.assertNotEqual(j['review_token'], old_token); self.assertEqual(st.review(j['day'], old_token, 'approved'), 'failed'); st.close()
 
 
 class CreditSanitisingTests(unittest.TestCase):

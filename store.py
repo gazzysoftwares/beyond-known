@@ -7,7 +7,7 @@ from __future__ import annotations
 import datetime as dt, json, os, sqlite3, time
 from pathlib import Path
 
-SCHEMA_VERSION = 4  # Supabase migration version this code expects (supabase/migrations)
+SCHEMA_VERSION = 5  # Supabase migration version this code expects (supabase/migrations)
 TOPIC_STATUSES = ('published', 'publishing', 'draft', 'approved', 'rejected')  # topics not to repeat
 
 
@@ -157,8 +157,10 @@ class SQLiteStore:
     def review(self, day, token, decision):
         """Same contract as the bk_review RPC (used by tests and local runs)."""
         if decision not in ('approved', 'rejected') or not token: return 'invalid'
-        cur = self.db.execute("UPDATE jobs SET status=?,reviewed_at=? WHERE day=? AND status='draft' AND review_token=? AND (review_deadline IS NULL OR review_deadline>?)",
-                              (decision, utcnow().isoformat(), day, token, utcnow().isoformat()))
+        now = utcnow(); keep = (now + dt.timedelta(hours=24)).isoformat()  # same rule as bk_review v5
+        cur = self.db.execute("UPDATE jobs SET status=?,reviewed_at=?,review_deadline=CASE WHEN ?='approved' THEN MAX(COALESCE(review_deadline,?),?) ELSE review_deadline END "
+                              "WHERE day=? AND status='draft' AND review_token=? AND (review_deadline IS NULL OR review_deadline>?)",
+                              (decision, now.isoformat(), decision, keep, keep, day, token, now.isoformat()))
         if cur.rowcount == 1: return 'ok'
         row = self.db.execute('SELECT status FROM jobs WHERE day=?', (day,)).fetchone()
         return row[0] if row else 'not_found'

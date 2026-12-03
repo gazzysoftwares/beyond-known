@@ -223,6 +223,15 @@ def parse_json(text):
 
 class AIHTTPError(RuntimeError): pass
 
+def ai_result(provider, text):
+    """Parse a provider reply into a JSON object. A blocked, truncated or malformed reply counts as that
+    provider failing, so the next provider (or the basic card) gets a turn instead of the run failing."""
+    try: out=parse_json(text())
+    except (KeyError,IndexError,TypeError,AttributeError,ValueError) as e:
+        raise AIHTTPError(f'{provider} returned an unusable reply ({type(e).__name__})') from None
+    if not isinstance(out,dict): raise AIHTTPError(f'{provider} returned {type(out).__name__}, not a JSON object')
+    return out
+
 def ai(prompt, data, small=None, images=None):
     """`small` is a reduced version of `data` for providers with small free limits (Groq: 8K tokens/min);
     Gemini always gets the full `data`. `images` ([(label, base64 JPEG)]) are shown to Gemini only; other
@@ -265,7 +274,7 @@ def ai_call(provider, prompt, data, images=None):
                     last=f'Gemini {name}: {type(e).__name__}';break      # hung/overloaded: next model
                 if r.ok:
                     RUN['ai_model']=name
-                    return parse_json(''.join(p.get('text','') for p in r.json()['candidates'][0]['content']['parts']))
+                    return ai_result(provider,lambda: ''.join(p.get('text','') for p in r.json()['candidates'][0]['content']['parts']))
                 last=f'Gemini HTTP {r.status_code} for {name}: {r.text[:160]}'
                 if r.status_code not in (500,503) : break      # 429/404/400: move on to the next model
                 time.sleep(min(4*(attempt+1)**2,max(0,time_left()-30)))
@@ -284,7 +293,7 @@ def ai_call(provider, prompt, data, images=None):
         if wait>65 or wait>time_left()-60: break
         LOG.info('%s rate limited; retrying in %.0fs',provider,wait); time.sleep(wait)
     if not r.ok: raise AIHTTPError(f'{provider} HTTP {r.status_code}: {r.text[:160]}')
-    return parse_json(r.json()['choices'][0]['message']['content'])
+    return ai_result(provider,lambda: r.json()['choices'][0]['message']['content'])
 
 def compact(items, count, chars):
     """Smaller models / free tiers have small context windows (many free OpenAI-compatible tiers allow only a few thousand input tokens)."""
@@ -476,16 +485,23 @@ def render(p,folder,fmt,photo=None):
         listing.unlink();return [video]
     return paths
 
-def caption(p):
-    img=p.get('image') or {}
-    # CC BY attribution: title, creator, source, licence, and that it was modified.
-    credit=(f"\n\nCover image: {img['credit']}, cropped and overlaid with text"
-            + (f". Source: {img['landing']}" if img.get('landing') else '')
-            + (f". Licence: {img['license_url']}" if img.get('license_url') else '')) if img.get('credit') else ''
-    m=p.get('music') or {}
-    if m.get('credit'):
-        credit+=f"\nMusic: {m['credit']}"+(f". Source: {m['landing']}" if m.get('landing') else '')+(f". Licence: {m['license_url']}" if m.get('license_url') else '')
-    return p['caption']+'\n\nSources:\n'+'\n'.join(s['url'] for s in p['sources'])+credit+'\n\n'+' '.join(p['hashtags'])
+IG_CAPTION_LIMIT=2200
+
+def caption(p, links=True):
+    """Post caption: story, sources, photo/music credits (CC BY attribution: title, creator, licence,
+    source, and that the photo was modified) and hashtags. Never longer than Instagram's 2,200
+    characters: credit links go first, then the story text is shortened."""
+    img=p.get('image') or {};m=p.get('music') or {}
+    def credit_line(label,c,extra=''):
+        if not c.get('credit'): return ''
+        return (f"\n{label}: {c['credit']}{extra}" + (f". Source: {c['landing']}" if links and c.get('landing') else '')
+                + (f". Licence: {c['license_url']}" if links and c.get('license_url') else ''))
+    credit=credit_line('Cover image',img,', cropped and overlaid with text')+credit_line('Music',m)
+    tail='\n\nSources:\n'+'\n'.join(s['url'] for s in p['sources'])+('\n'+credit if credit else '')+'\n\n'+' '.join(p['hashtags'])
+    text=p['caption']+tail
+    if len(text)<=IG_CAPTION_LIMIT: return text
+    if links: return caption(p,links=False)
+    return clip(p['caption'],max(200,IG_CAPTION_LIMIT-len(tail)))+tail
 
 
 def ig_configured(): return bool(env('IG_USER_ID') and env('IG_ACCESS_TOKEN') and env('IG_API_VERSION'))
@@ -758,6 +774,17 @@ def content_mode():
     if m not in ('auto','ai','basic'): raise ValueError('CONTENT_MODE must be auto, ai or basic')
     return m
 
+NO_DRAFT_TODAY=('Editorial skip','Fact-check gate rejected','Brand fit below threshold','Duplicate topic','Insufficient current evidence',
+                'Basic card: no story','Need two distinct evidence domains')
+
+def review_deadline_from(created):
+    """A draft stays approvable for REVIEW_HOURS, and always until the last publish run (15:47 UTC) of
+    the next publishing day, so a draft made late (e.g. by the 21:17 IST run) isn't dead by morning."""
+    hours=created+dt.timedelta(hours=limit('REVIEW_HOURS',18))
+    last=created.replace(hour=16,minute=30,second=0,microsecond=0)  # just after the 15:47 UTC run
+    while last<created+dt.timedelta(hours=6): last+=dt.timedelta(days=1)
+    return max(hours,last)
+
 def review_mode():
     """Telegram review is on when the bot is configured (REQUIRE_APPROVAL=false turns it off)."""
     return review.configured() and env('REQUIRE_APPROVAL','true').lower() not in ('0','false','no')
@@ -797,9 +824,11 @@ def publish_approved(st, host, run_id, today):
         tg_due=tg_on and not job.get('telegram_post')
         if not tg_due and not ig_on:
             LOG.info('Draft for %s is approved; no destination is switched on (Telegram channel / Instagram), so it is not posted',day);continue
-        ig_room=ig_on and st.quota_used('ig:'+today,'ig_publish')<limit('IG_DAILY_PUBLISH_LIMIT',1)
+        # The Instagram slot belongs to the draft's own day, so a late approval never takes the next day's
+        # slot. A saved container means an interrupted attempt already charged this slot.
+        ig_room=ig_on and (bool(job.get('container')) or st.quota_used('ig:'+day,'ig_publish')<limit('IG_DAILY_PUBLISH_LIMIT',1))
         if not tg_due and not ig_room:
-            LOG.info('Approved draft %s waits: the Instagram publish limit for today is used',day);return False
+            LOG.info('Approved draft %s waits: its Instagram publish slot is used',day);continue
         if not st.begin_publish(day,run_id,limit('LEASE_MINUTES',30)*60): continue  # another run owns it, or it just expired
         p=job.get('package') or {}
         try:
@@ -813,12 +842,14 @@ def publish_approved(st, host, run_id, today):
                 review.notify(f'📣 Posted to the Telegram channel: {p.get("topic","")}')
             if ig_on and not ig_room:
                 st.update_job(day,run_id,lease_expires=None)  # Instagram later, within the review window
-                LOG.info('Instagram post for %s waits: the publish limit for today is used',day);return False
+                LOG.info('Instagram post for %s waits: its publish slot is used',day);return False
             if ig_on:
+                reserved=bool(job.get('container'))  # an interrupted attempt already charged the slot
                 cid=create_container(urls,fmt,cap)
                 check_deadline('publishing')
-                reserve_publish(st,today)  # the posting day's slot
-                st.update_job(day,run_id,status='publishing',container=cid)  # before publishing: reconcilable, never re-posted
+                st.update_job(day,run_id,container=cid)  # saved before the slot is charged: a crash can't lose the slot
+                if not reserved: reserve_publish(st,day)
+                st.update_job(day,run_id,status='publishing')  # before publishing: reconcilable, never re-posted
                 mid=publish_container(cid)
                 st.update_job(day,run_id,status='published',media=mid,lease_expires=None)
                 LOG.info('Published approved draft %s to Instagram as %s',day,mid);review.notify(f'📣 Posted to Instagram: {p.get("topic","")}')
@@ -886,11 +917,12 @@ def daily(force_format=None):
             cap=caption(p)
             (folder/'package.json').write_text(json.dumps(p,indent=2,ensure_ascii=False),encoding='utf-8');(folder/'caption.txt').write_text(cap,encoding='utf-8')
             (folder/'accessibility.txt').write_text('\n'.join(s['heading']+' — '+s['body'] for s in p['slides']),encoding='utf-8')
-            st.update_job(day,run_id,status='draft',topic=p['topic'],format=fmt,package=p);outcome='draft'
+            # A retried day starts clean: an old attempt's button, media or posts can never attach to this draft.
+            st.update_job(day,run_id,status='draft',topic=p['topic'],format=fmt,package=p,review_token='',review_deadline=None,media_urls=None,telegram_post='',container='');outcome='draft'
             if reviewing:
                 # Upload now and publish these same files after approval: what is approved is what posts.
                 urls=upload(st,host,day,paths);token=secrets.token_urlsafe(12)
-                deadline=(state_store.utcnow()+dt.timedelta(hours=limit('REVIEW_HOURS',18))).isoformat()
+                deadline=review_deadline_from(state_store.utcnow()).isoformat()
                 st.update_job(day,run_id,review_token=token,review_deadline=deadline,media_urls=urls,lease_expires=None)
                 review.send_review(day,token,paths,cap,p,fmt)  # failure -> job marked failed below; never approvable
                 LOG.info('Draft for %s sent to Telegram for review',day)
@@ -911,8 +943,11 @@ def daily(force_format=None):
             try:
                 for status in ('running','draft'): st.transition(day,status,run_id=run_id,status='failed',error=err)
             except Exception as e2: LOG.error('Could not record failure (lease will expire): %s',e2)
+            if isinstance(e,ValueError) and str(e).startswith(NO_DRAFT_TODAY):
+                # A judgement ("nothing good enough today"), not a fault: no red run, no alert; a later run may retry.
+                LOG.info('No draft for %s: %s',day,e);outcome='skipped';return
             LOG.error('Stopped safely: %s',e)
-            if not isinstance(e,ValueError) or 'skip' not in str(e).lower(): review.notify(f'⚠️ Beyond Known run for {day} stopped: {err}'[:400])
+            review.notify(f'⚠️ Beyond Known run for {day} stopped: {err}'[:400])
             raise
         try: collect_analytics(st)
         except Exception as e: LOG.warning('Analytics skipped: %s',e)

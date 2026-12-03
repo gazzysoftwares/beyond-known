@@ -71,7 +71,7 @@ def post_to_channel(urls, caption_text, fmt):
     """Post the approved, already-uploaded media (public URLs) to the channel. Returns the message id.
     Short captions ride on the first photo; long ones (Telegram media caption limit 1024) follow as text."""
     chat = channel()
-    short = len(caption_text) <= 1024
+    short = fits_media_caption(caption_text)
     if fmt == 'reel':
         msg = call('sendVideo', {'chat_id': chat, 'video': urls[0], 'supports_streaming': 'true', **({'caption': caption_text} if short else {})}, timeout=180)
         first = msg['message_id']
@@ -80,8 +80,16 @@ def post_to_channel(urls, caption_text, fmt):
         if short: media[0]['caption'] = caption_text
         first = call('sendMediaGroup', {'chat_id': chat, 'media': json.dumps(media)}, timeout=180)[0]['message_id']
     if not short:
-        call('sendMessage', {'chat_id': chat, 'text': caption_text[:CAPTION_LIMIT], 'disable_web_page_preview': 'true'})
+        # The media is already public: record it even if the follow-up caption message fails, so a retry
+        # never posts the photos/video a second time.
+        try: call('sendMessage', {'chat_id': chat, 'text': caption_text[:CAPTION_LIMIT], 'disable_web_page_preview': 'true'})
+        except RuntimeError as e: notify(f'⚠️ Channel post went out, but its caption message failed ({e}). Add the caption by hand if needed.'[:300])
     return str(first)
+
+
+def fits_media_caption(text):
+    """Telegram limits media captions to 1024 UTF-16 code units (emoji count as 2)."""
+    return len(text.encode('utf-16-le')) // 2 <= 1024
 
 
 def notify(text):

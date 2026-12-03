@@ -118,6 +118,7 @@ def mix(video, audio, seconds, out):
     fade_out = max(0.0, seconds - 2.5)
     subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', str(video), '-stream_loop', '-1', '-i', str(audio),
                     '-filter_complex', f'[1:a]volume=0.55,afade=t=in:st=0:d=1.5,afade=t=out:st={fade_out:.2f}:d=2.5[a]',
-                    '-map', '0:v', '-map', '[a]', '-t', f'{seconds:.2f}', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k',
+                    '-map', '0:v', '-map', '[a]', '-t', f'{seconds:.2f}', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2',  # Instagram: max 48 kHz, stereo
+                   
                     '-movflags', '+faststart', str(out)], check=True)
     return out
