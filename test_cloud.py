@@ -458,6 +458,18 @@ class MusicTests(unittest.TestCase):
         self.assertEqual(p['music']['credit'], '"Tone" by Tester, CC0')
         self.assertIn('Music: "Tone" by Tester, CC0', main.caption(dict(p, caption='C', sources=[], hashtags=['#Space'])))
 
+    @unittest.skipUnless(__import__('shutil').which('ffmpeg'), 'needs FFmpeg')
+    def test_reel_always_gets_audio_even_without_a_track(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d); video = d / 'reel.mp4'
+            subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=c=black:s=320x568:d=4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-an', str(video)], check=True)
+            p = {'category': 'Space', 'slides': [{'heading': 'One two', 'body': 'three four'}], 'music': {'credit': 'stale'}}
+            for setting in ('true', 'false'):  # no track found / music search off: the built-in pad is used
+                with patch.dict(os.environ, {'MUSIC': setting}), patch.object(music, 'choose', return_value=None):
+                    main.add_music(p, video, d, True)
+                self.assertTrue(main.has_audio(video)); self.assertTrue(p['has_audio']); self.assertNotIn('music', p)
+
     def test_music_problems_keep_the_reel_silent(self):
         p = {'category': 'Space', 'slides': [{'heading': 'H', 'body': 'B'}]}
         with patch.dict(os.environ, {'MUSIC': 'true'}), patch.object(music, 'choose', side_effect=RuntimeError('boom')):

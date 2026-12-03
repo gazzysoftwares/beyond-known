@@ -100,7 +100,10 @@ def download(url, folder):
 def choose(moods, category, seconds, folder):
     """Return (local audio path, metadata) or None. Tries the best few matches."""
     moods = [re.sub(r'[^\w\s-]', '', m)[:40] for m in (moods or []) if isinstance(m, str) and m.strip()][:2] + MOODS.get(category, ['ambient music'])
-    for r in [c for c in candidates(moods, seconds) if c['_score'] >= 2][:3]:
+    pool = [c for c in candidates(moods, seconds) if c['_score'] >= 2][:3]
+    if not pool:  # widen the search before giving up: any calm instrumental bed beats silence
+        pool = [c for c in candidates(BROAD, seconds) if c['_score'] >= 2][:3]
+    for r in pool:
         try: path = download(r['url'], folder)
         except Exception as e:
             LOG.info('Skipped music %s (%s)', urlparse(r.get('url', '')).hostname, e); continue
@@ -109,7 +112,22 @@ def choose(moods, category, seconds, folder):
                 'query': r['_query'], 'credit': credit(r)}
         LOG.info('Music (query %r): %s', meta['query'], meta['credit'])
         return path, meta
-    LOG.info('No suitable openly licensed music; the reel stays silent'); return None
+    LOG.info('No suitable openly licensed music found'); return None
+
+
+BROAD = ['ambient music', 'calm instrumental music', 'cinematic ambient']
+
+
+def synth(path, seconds):
+    """An original, licence-free ambient pad (generated here, so no credit or copyright question): a soft
+    A-major chord with slow tremolo, low-passed, used when no suitable track can be found."""
+    import subprocess
+    tones = '+'.join(f'0.18*sin(2*PI*{f}*t)' for f in (110, 164.81, 220, 277.18, 329.63))
+    expr = f'({tones})*(0.75+0.25*sin(2*PI*0.08*t))'
+    subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i',
+                    f'aevalsrc={expr}|{expr}:s=44100:d={seconds:.2f}', '-af', 'lowpass=f=1800,volume=0.7',
+                    '-c:a', 'libmp3lame', '-b:a', '128k', str(path)], check=True)
+    return path
 
 
 def mix(video, audio, seconds, out):

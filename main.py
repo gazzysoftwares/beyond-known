@@ -456,16 +456,59 @@ def slide_seconds(s):
     return max(4,min(8,round((len(s['heading'].split())+len(s['body'].split()))/3+1)))
 
 def add_music(p, video, folder, reviewing):
-    """Mix a mood-matched, openly licensed track under the reel. Any problem keeps the reel silent."""
-    if not music.enabled(reviewing): return
+    """Every reel gets audio: a mood-matched, openly licensed track when one is found (credited; only
+    with human review), otherwise an original generated ambient pad. Silent only if FFmpeg itself fails."""
+    secs=sum(slide_seconds(s) for s in p['slides'])
+    found=None
+    if music.enabled(reviewing):
+        try: found=music.choose(p.get('music_moods'),p.get('category',''),secs,folder)
+        except Exception as e: LOG.warning('Music search failed (%s)',type(e).__name__)
     try:
-        secs=sum(slide_seconds(s) for s in p['slides'])
-        found=music.choose(p.get('music_moods'),p.get('category',''),secs,folder)
-        if not found: return
-        track,meta=found;mixed=folder/'reel-music.mp4'
-        music.mix(video,track,secs,mixed);mixed.replace(video);track.unlink(missing_ok=True)
-        p['music']=meta
-    except Exception as e: LOG.warning('Music skipped (%s); the reel stays silent',type(e).__name__)
+        if found: track,meta=found
+        else:
+            track,meta=music.synth(folder/'pad.mp3',secs),None
+            LOG.info('Using the built-in ambient pad as the reel soundtrack')
+        mixed=folder/'reel-music.mp4'
+        music.mix(video,track,secs,mixed);mixed.replace(video);Path(track).unlink(missing_ok=True)
+        if meta: p['music']=meta
+        else: p.pop('music',None)
+        p['has_audio']=True
+    except Exception as e: LOG.warning('Adding audio failed (%s); the reel stays silent',type(e).__name__)
+
+def has_audio(path):
+    out=subprocess.run(['ffprobe','-v','error','-select_streams','a','-show_entries','stream=codec_type','-of','csv=p=0',str(path)],capture_output=True,text=True).stdout
+    return 'audio' in out
+
+def refresh_audio():
+    """Give today's pending reel draft a soundtrack and send it for review again. The previous Approve
+    button stops working, so what is approved is always what posts."""
+    day=run_day();st=state_store.open_store(ROOT);st.check_schema();RUN['store']=st
+    try:
+        job=st.get_job(day)
+        if not job or job.get('status')!='draft' or job.get('format')!='reel': raise SystemExit(f'No reel draft waiting for review for {day}')
+        if not review_mode(): raise SystemExit('Telegram review is not configured')
+        urls=job.get('media_urls') or []
+        if not urls or not str(urls[0]).startswith(env('SUPABASE_URL').rstrip('/')+'/'): raise SystemExit('Draft media is not in our storage')
+        folder=OUT/day;folder.mkdir(parents=True,exist_ok=True);video=folder/'reel.mp4'
+        with requests.get(urls[0],timeout=60,stream=True) as r:
+            r.raise_for_status()
+            with video.open('wb') as f:
+                for chunk in r.iter_content(65536): f.write(chunk)
+        if has_audio(video): LOG.info('The draft reel already has audio')
+        p=job.get('package') or {}
+        add_music(p,video,folder,True)
+        if not has_audio(video): raise RuntimeError('could not add audio')
+        host=media_host.open_media();old=[o for o in st.active_media(day=day) if o['backend']==host.name]
+        new=upload(st,host,day,[video]);token=secrets.token_urlsafe(12)
+        if not st.transition(day,'draft',run_id=job['run_id'],package=p,media_urls=new,review_token=token,
+                             review_deadline=review_deadline_from(state_store.utcnow()).isoformat()):
+            raise RuntimeError('the draft changed meanwhile (approved or expired); nothing re-sent')
+        try:
+            host.delete([o['object_key'] for o in old]);st.mark_media_deleted([o['id'] for o in old])
+        except Exception as e: LOG.warning('Old draft media cleanup deferred: %s',e)
+        review.send_review(day,token,[video],caption(p),p,'reel')
+        LOG.info('Reel for %s now has audio (%s); sent for review again',day,(p.get('music') or {}).get('credit') or 'built-in ambient pad')
+    finally: RUN['store']=None;st.close()
 
 def render(p,folder,fmt,photo=None):
     folder.mkdir(parents=True,exist_ok=True); paths=[]
@@ -1089,7 +1132,7 @@ def demo(fmt):
 def main():
     logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s')
     a=argparse.ArgumentParser(description='Beyond Known daily studio')
-    a.add_argument('command',choices=['sources','run','check','migrate','daemon','demo','telegram-setup'])
+    a.add_argument('command',choices=['sources','run','check','migrate','daemon','demo','telegram-setup','refresh-audio'])
     a.add_argument('--format',choices=['carousel','reel'])
     a.add_argument('--media',action='store_true',help='check: also upload, verify and delete a probe file')
     a.add_argument('--ai',action='store_true',help='check: also send one tiny request to the AI provider')
@@ -1103,6 +1146,7 @@ def main():
             print(json.dumps({'channels':channels(),'telegram_posts':per,'rss_items':len(rss)},indent=2))
         else: print(json.dumps({'telegram':tg,'rss':rss},indent=2,ensure_ascii=False))
     elif args.command=='demo': demo(args.format or 'carousel')
+    elif args.command=='refresh-audio': refresh_audio()
     elif args.command=='telegram-setup':
         if not env('SUPABASE_URL').startswith('https://'): raise SystemExit('Set SUPABASE_URL')
         print(json.dumps(review.setup(env('SUPABASE_URL').rstrip('/')+'/functions/v1/telegram-review'),indent=2))

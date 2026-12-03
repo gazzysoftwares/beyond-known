@@ -15,7 +15,7 @@ on:
       mode:
         description: 'sources = list channels/posts found (no AI, no DB); check = config/DB/quotas; check-media = + storage probe; check-ai = + one AI request; run = full daily run'
         type: choice
-        options: [check, check-media, check-ai, run, sources, telegram-setup]
+        options: [check, check-media, check-ai, run, sources, telegram-setup, refresh-audio]
         default: check
       format:
         description: 'Content format override'
@@ -136,6 +136,7 @@ jobs:
             check-ai) python main.py check $fmt --ai ;;
             sources) python main.py sources --summary ;;
             telegram-setup) python main.py telegram-setup ;;
+            refresh-audio) python main.py refresh-audio ;;
             *) python main.py check $fmt ;;
           esac
 
