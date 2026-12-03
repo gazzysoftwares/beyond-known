@@ -1189,7 +1189,7 @@ def demo(fmt):
 def main():
     logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s')
     a=argparse.ArgumentParser(description='Beyond Known daily studio')
-    a.add_argument('command',choices=['sources','run','check','migrate','daemon','demo','telegram-setup','refresh-audio','pin-latest'])
+    a.add_argument('command',choices=['sources','run','check','migrate','daemon','demo','telegram-setup','refresh-audio','pin-latest','image-test'])
     a.add_argument('--format',choices=['carousel','reel'])
     a.add_argument('--media',action='store_true',help='check: also upload, verify and delete a probe file')
     a.add_argument('--ai',action='store_true',help='check: also send one tiny request to the AI provider')
@@ -1205,6 +1205,12 @@ def main():
     elif args.command=='demo': demo(args.format or 'carousel')
     elif args.command=='refresh-audio': refresh_audio()
     elif args.command=='pin-latest': pin_latest()
+    elif args.command=='image-test':
+        OUT.mkdir(exist_ok=True)
+        try:
+            im,model=images.generate('A spiral galaxy seen through a giant space telescope mirror, deep blue and violet nebula clouds',env('GEMINI_API_KEY'))
+            im.save(OUT/'image-test.jpg',quality=92);print(json.dumps({'ok':True,'model':model,'size':im.size}))
+        except Exception as e: print(json.dumps({'ok':False,'error':str(e)[:300]}))
     elif args.command=='telegram-setup':
         if not env('SUPABASE_URL').startswith('https://'): raise SystemExit('Set SUPABASE_URL')
         print(json.dumps(review.setup(env('SUPABASE_URL').rstrip('/')+'/functions/v1/telegram-review'),indent=2))

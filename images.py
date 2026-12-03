@@ -161,6 +161,40 @@ def choose(queries, topic, judge=None):
     LOG.info('No photo matched the story well enough; using the built-in artwork'); return None
 
 
+GEN_MODELS = ['gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'gemini-2.5-flash-image']
+GEN_RULES = ('Editorial illustration for a science news post. No text, letters, numbers, logos, watermarks, brand names, '
+             'flags or real identifiable people. Vivid, cinematic lighting, rich detail, strong single focal point, '
+             'dark moody background that suits white headline text, portrait 4:5 composition.')
+
+
+def generate(prompt, key, models=None, timeout=90):
+    """An original AI illustration of the story (Gemini image model, free-tier API key). Returns
+    (PIL image, model name) or raises. Never photorealistic depictions of real people or events."""
+    import base64
+    last = 'no image model available'
+    for model in (models or GEN_MODELS):
+        try:
+            r = requests.post(f'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
+                              headers={'x-goog-api-key': key},
+                              json={'contents': [{'parts': [{'text': f'{prompt}\n\n{GEN_RULES}'}]}],
+                                    'generationConfig': {'responseModalities': ['IMAGE'], 'imageConfig': {'aspectRatio': '4:5'}}},
+                              timeout=timeout)
+        except requests.RequestException as e:
+            last = f'{model}: {type(e).__name__}'; continue
+        if not r.ok:
+            last = f'{model}: HTTP {r.status_code} {r.text[:120]}'; continue
+        try:
+            parts = r.json()['candidates'][0]['content']['parts']
+            data = next(p['inlineData']['data'] for p in parts if p.get('inlineData', {}).get('data'))
+        except (KeyError, IndexError, StopIteration, ValueError):
+            last = f'{model}: no image in reply'; continue
+        Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+        raw = base64.b64decode(data)
+        im = Image.open(io.BytesIO(raw)); im.verify()
+        return Image.open(io.BytesIO(raw)).convert('RGB'), model
+    raise RuntimeError(last)
+
+
 def find(query):
     """Single-query search without AI judging (kept for compatibility)."""
     return choose([query], query) if query and query.strip() else None

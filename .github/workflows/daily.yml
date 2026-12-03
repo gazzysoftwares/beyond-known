@@ -15,7 +15,7 @@ on:
       mode:
         description: 'sources = list channels/posts found (no AI, no DB); check = config/DB/quotas; check-media = + storage probe; check-ai = + one AI request; run = full daily run'
         type: choice
-        options: [check, check-media, check-ai, run, sources, telegram-setup, refresh-audio, pin-latest]
+        options: [check, check-media, check-ai, run, sources, telegram-setup, refresh-audio, pin-latest, image-test]
         default: check
       format:
         description: 'Content format override'
@@ -139,11 +139,12 @@ jobs:
             telegram-setup) python main.py telegram-setup ;;
             refresh-audio) python main.py refresh-audio ;;
             pin-latest) python main.py pin-latest ;;
+            image-test) python main.py image-test ;;
             *) python main.py check $fmt ;;
           esac
 
       - name: Keep drafts for review (3 days)
-        if: always() && env.MODE == 'run'
+        if: always() && (env.MODE == 'run' || env.MODE == 'image-test')
         uses: actions/upload-artifact@v4
         with:
           name: beyond-known-${{ github.run_id }}
