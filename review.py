@@ -96,6 +96,24 @@ def post_to_channel(urls, caption_text, fmt):
     return str(first)
 
 
+def find_in_channel(want_head, after_id, span=30, head=lambda t: ' '.join(str(t or '').split())[:60].casefold()):
+    """Find our post in the channel. Bots never receive their own channel posts as updates, so look
+    directly: forward each message after the last known one (silently) to the admin chat, compare
+    its text, and delete the copy at once. Returns the matching message id or None."""
+    chat, admin, misses = channel(), _env('TELEGRAM_ADMIN_CHAT_ID'), 0
+    for mid in range(int(after_id) + 1, int(after_id) + 1 + span):
+        try: msg = call('forwardMessage', {'chat_id': admin, 'from_chat_id': chat, 'message_id': mid, 'disable_notification': 'true'}, timeout=20)
+        except RuntimeError:
+            misses += 1
+            if misses >= 5: break  # past the end of the channel
+            continue
+        misses = 0
+        try: call('deleteMessage', {'chat_id': admin, 'message_id': msg['message_id']}, timeout=20)
+        except RuntimeError: pass
+        if want_head and head(msg.get('caption') or msg.get('text')) == want_head: return mid
+    return None
+
+
 def fits_media_caption(text):
     """Telegram limits media captions to 1024 UTF-16 code units (emoji count as 2)."""
     return len(text.encode('utf-16-le')) // 2 <= 1024

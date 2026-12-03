@@ -567,12 +567,13 @@ class UnconfirmedAndHealthTests(unittest.TestCase):
         def flaky(u, c, f):
             posts.append(c)
             if len(posts) == 1:
-                if delivered:  # it did reach the channel: the webhook records it
-                    st = self.store(); st.add_channel_post('thebeyondknown', 501, c[:120]); st.close()
                 raise main.review.TelegramUnconfirmed('Telegram sendMediaGroup not confirmed: ReadTimeout')
             return '502'
+        def find(want, after):  # what a look into the channel finds
+            return 501 if delivered and want == main.head(posts[0]) else None
         with patch.dict(os.environ, {'TELEGRAM_POST_CHAT_ID': '@thebeyondknown', 'CHANNEL_CONFIRM_MINUTES': '0'}), \
-             patch.object(main.review, 'post_to_channel', side_effect=flaky), patch.object(main, 'ig', ig):
+             patch.object(main.review, 'post_to_channel', side_effect=flaky), patch.object(main.review, 'find_in_channel', side_effect=find), \
+             patch.object(main, 'ig', ig):
             main.daily()
             st = self.store(); st.review(self.sent[0][0], self.sent[0][1], 'approved'); st.close()
             main.daily()
@@ -589,6 +590,20 @@ class UnconfirmedAndHealthTests(unittest.TestCase):
         posts, ig = self.unconfirmed_run(delivered=False)
         self.assertEqual(len(posts), 2); self.assertEqual(len(ig.published), 1)  # channel resent once, Instagram never twice
         j = self.job(); self.assertEqual((j['telegram_post'], j['status']), ('502', 'published'))
+
+    def test_find_in_channel_forwards_compares_and_deletes(self):
+        calls = []
+        def call(method, data=None, files=None, timeout=60):
+            calls.append((method, data.get('message_id')))
+            if method == 'deleteMessage': return True
+            mid = data['message_id']
+            if mid == 12: return {'message_id': 900, 'caption': 'Something else'}
+            if mid == 13: return {'message_id': 901, 'caption': 'Gaia uncovers hidden  black holes and more'}
+            raise RuntimeError('Telegram forwardMessage failed: HTTP 400 message to forward not found')
+        with patch.dict(os.environ, {'TELEGRAM_POST_CHAT_ID': '@thebeyondknown', 'TELEGRAM_ADMIN_CHAT_ID': '42'}), patch.object(main.review, 'call', side_effect=call):
+            self.assertEqual(main.review.find_in_channel(main.head('Gaia uncovers hidden black holes and more'), 11), 13)
+            self.assertIsNone(main.review.find_in_channel(main.head('Missing post'), 11))
+        self.assertIn(('deleteMessage', 900), calls); self.assertIn(('deleteMessage', 901), calls)  # copies removed
 
     def test_telegram_classifies_timeouts_as_unconfirmed(self):
         with patch.dict(os.environ, {'TELEGRAM_BOT_TOKEN': '123:' + 'A' * 35}):

@@ -885,20 +885,26 @@ def channel_marker(state):
 def head(text):
     return ' '.join(str(text or '').split())[:60].casefold()
 
+def last_channel_id(st):
+    """Highest channel message id we know we posted (the search for an unconfirmed post starts after it)."""
+    ids=[int(j['telegram_post']) for s in ('published','approved') for j in st.jobs_with_status(s) if str(j.get('telegram_post') or '').isdigit()]
+    return max(ids) if ids else 0
+
 def resolve_channel_post(st, day, run_id, marker, cap):
-    """An earlier send wasn't confirmed. The webhook records every post in our channel, so check it:
-    found -> record it as posted (no duplicate); still missing after CHANNEL_CONFIRM_MINUTES -> send
-    again (nothing lost). Returns True when the post should be (re)sent now."""
+    """An earlier send wasn't confirmed. Look in the channel: found -> record it as posted (no
+    duplicate); missing after CHANNEL_CONFIRM_MINUTES -> send again (nothing lost). Returns True when
+    the post should be (re)sent now."""
     state,_,stamp=marker.partition(':')
-    try: since=dt.datetime.fromisoformat(stamp)-dt.timedelta(minutes=5)
+    try: since=dt.datetime.fromisoformat(stamp)
     except ValueError: since=state_store.utcnow()-dt.timedelta(days=2)
-    want=head(cap)
-    for post in st.channel_posts(since.isoformat()):
-        if want and head(post.get('text_head'))==want:
-            st.update_job(day,run_id,telegram_post=str(post['message_id']))
-            LOG.info('Channel post for %s was delivered after all (message %s); not re-sending',day,post['message_id']);return False
-    if state_store.utcnow()-since>=dt.timedelta(minutes=5+limit('CHANNEL_CONFIRM_MINUTES',15)):
-        LOG.info('Channel post for %s never appeared in the channel; sending it again',day)
+    try: found=review.find_in_channel(head(cap),last_channel_id(st))
+    except Exception as e:
+        LOG.warning('Could not check the channel for %s (%s); checking again next run',day,type(e).__name__);return False
+    if found:
+        st.update_job(day,run_id,telegram_post=str(found))
+        LOG.info('Channel post for %s was delivered after all (message %s); not re-sending',day,found);return False
+    if state_store.utcnow()-since>=dt.timedelta(minutes=limit('CHANNEL_CONFIRM_MINUTES',15)):
+        LOG.info('Channel post for %s is not in the channel; sending it again',day)
         st.update_job(day,run_id,telegram_post='');return True
     LOG.info('Channel post for %s is unconfirmed; checking again next run',day);return False
 
@@ -1092,6 +1098,14 @@ def check(fmt, media_roundtrip=False, ai_ping=False):
         if report['today']:
             for k in ('package','media_urls','review_token'):
                 if report['today'].get(k): report['today'][k]='(stored)'
+        if review.channel() and review.configured():
+            # Proves the channel look-up used to confirm unconfirmed posts: find the latest real post again.
+            done=[j for j in st.jobs_with_status('published') if str(j.get('telegram_post') or '').isdigit()]
+            if done:
+                last=max(done,key=lambda j:int(j['telegram_post']))
+                try: hit=review.find_in_channel(head(caption(last.get('package') or {})),int(last['telegram_post'])-1,span=4)
+                except Exception as e: hit=f'error ({type(e).__name__})'
+                report['channel_lookup']={'day':str(last['day']),'posted_message':int(last['telegram_post']),'found':hit}
         if media_roundtrip:
             host=media_host.open_media();probe=OUT/'probe.jpg';OUT.mkdir(exist_ok=True)
             Image.new('RGB',(8,8),BG).save(probe)
