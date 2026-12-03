@@ -661,6 +661,36 @@ class UnconfirmedAndHealthTests(unittest.TestCase):
             main.RUN.update(gemini_down=False, gemini_ok=False, gemini_demoted=False); st.close()
 
 
+class CoverPolicyTests(unittest.TestCase):
+    def setUp(self):
+        from PIL import Image as PILImage
+        self.img = PILImage.new('RGB', (1024, 1024))
+        self.env = patch.dict(os.environ, {'CF_ACCOUNT_ID': 'a' * 32, 'CF_API_TOKEN': 't', 'IMAGE_SOURCE': ''}); self.env.start()
+    def tearDown(self): self.env.stop()
+
+    def test_space_story_prefers_a_real_nasa_photo(self):
+        nasa = (self.img, {'credit': 'NASA', 'source': 'nasa'})
+        with patch.object(main.images, 'choose', return_value=nasa) as ch, patch.object(main.images, 'generate_cf') as gen:
+            self.assertIs(main.images.best_cover(['q'], 't', category='Space', prompt='p'), nasa)
+        self.assertEqual(ch.call_args[1]['sources'], ('nasa',)); gen.assert_not_called()
+
+    def test_other_stories_get_a_labelled_ai_illustration(self):
+        with patch.object(main.images, 'generate_cf', return_value=self.img), patch.object(main.images, 'choose') as ch:
+            im, meta = main.images.best_cover(['q'], 't', category='Cybersecurity', prompt='a padlock made of light')
+        ch.assert_not_called(); self.assertTrue(meta['ai'])
+        p = {'caption': 'C', 'hashtags': ['#AI'], 'sources': [], 'image': meta}
+        cap = main.caption(p); self.assertIn('Image: AI-generated illustration', cap); self.assertNotIn('Photo:', cap)
+
+    def test_falls_back_to_stock_photos_and_respects_the_setting(self):
+        stock = (self.img, {'credit': 'x'})
+        with patch.object(main.images, 'generate_cf', side_effect=RuntimeError('HTTP 429')), patch.object(main.images, 'choose', return_value=stock):
+            self.assertIs(main.images.best_cover(['q'], 't', category='AI', prompt='p'), stock)
+        with patch.dict(os.environ, {'IMAGE_SOURCE': 'photos'}), patch.object(main.images, 'generate_cf') as gen, patch.object(main.images, 'choose', return_value=stock):
+            self.assertIs(main.images.best_cover(['q'], 't', category='AI', prompt='p'), stock); gen.assert_not_called()
+        with patch.dict(os.environ, {'CF_API_TOKEN': ''}), patch.object(main.images, 'choose', return_value=stock):
+            self.assertIs(main.images.best_cover(['q'], 't', category='AI', prompt='p'), stock)  # not configured: photos as before
+
+
 class CreditSanitisingTests(unittest.TestCase):
     def test_third_party_metadata_cannot_inject_mentions_tags_or_links(self):
         r = {'title': 'Calm #ad loop @spammer', 'creator': 'DJ @promo visit https://evil.example/x or bit.ly/abc #follow', 'license': 'by',

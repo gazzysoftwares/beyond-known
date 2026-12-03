@@ -175,7 +175,7 @@ def thumbnail_b64(r, size=384):
     except Exception: return None
 
 
-def choose(queries, topic, judge=None, category=''):
+def choose(queries, topic, judge=None, category='', sources=None):
     """Return (PIL image, metadata) or None. `judge(candidates)` (the AI) returns the index of the best
     candidate or -1 when none fits; without a verdict only clear keyword matches are used. Any
     failure means no photo: the cover falls back to the built-in artwork."""
@@ -183,6 +183,7 @@ def choose(queries, topic, judge=None, category=''):
     queries = [plain(q)[:60] for q in queries if isinstance(q, str) and q.strip()]
     if not queries: return None
     cands = candidates(queries, topic, category=category)
+    if sources: cands = [c for c in cands if c.get('source') in sources]
     if not cands:
         LOG.info('No openly licensed image candidates for %s; using the built-in artwork', queries); return None
     how, order = 'keywords', [c for c in cands if c['_overlap'] >= 2]
@@ -235,6 +236,62 @@ def generate(prompt, key, models=None, timeout=90):
         im = Image.open(io.BytesIO(raw)); im.verify()
         return Image.open(io.BytesIO(raw)).convert('RGB'), model
     raise RuntimeError(last)
+
+
+CF_MODEL = 'flux-1-schnell'
+
+
+def cf_configured():
+    return bool(_env('CF_ACCOUNT_ID') and _env('CF_API_TOKEN'))
+
+
+def generate_cf(prompt, timeout=90):
+    """An original illustration of the story from FLUX on Cloudflare Workers AI (free plan: 10,000
+    Neurons/day, about 100 per image; over the limit requests fail, they are never billed).
+    Returns a PIL image or raises."""
+    import base64
+    acct, token = _env('CF_ACCOUNT_ID'), _env('CF_API_TOKEN')
+    if not re.fullmatch(r'[0-9a-f]{32}', acct): raise RuntimeError('CF_ACCOUNT_ID is not a Cloudflare account id')
+    model = _env('CF_IMAGE_MODEL', '@cf/black-forest-labs/' + CF_MODEL)
+    if not re.fullmatch(r'@cf/[\w.-]+/[\w.-]+', model): raise RuntimeError('CF_IMAGE_MODEL is not a Workers AI model name')
+    try:
+        r = requests.post(f'https://api.cloudflare.com/client/v4/accounts/{acct}/ai/run/{model}',
+                          headers={'Authorization': 'Bearer ' + token}, json={'prompt': f'{prompt}. {GEN_RULES}'[:2000], 'steps': 8},
+                          timeout=timeout)
+    except requests.RequestException as e:
+        raise RuntimeError(f'Cloudflare image request failed ({type(e).__name__})') from None
+    if not r.ok: raise RuntimeError(f'Cloudflare image HTTP {r.status_code}: {r.text[:160]}')
+    try: data = base64.b64decode(r.json()['result']['image'])
+    except (KeyError, TypeError, ValueError): raise RuntimeError('Cloudflare image: no image in reply') from None
+    Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+    im = Image.open(io.BytesIO(data)); im.verify()
+    return Image.open(io.BytesIO(data)).convert('RGB')
+
+
+def illustration(prompt):
+    """(image, metadata) for an AI illustration, or None. Labelled as AI-generated wherever it is used."""
+    if not prompt or not cf_configured(): return None
+    try: im = generate_cf(prompt)
+    except Exception as e:
+        LOG.warning('AI illustration unavailable (%s)', e); return None
+    LOG.info('Cover image: AI illustration (%s) for %r', CF_MODEL, prompt[:80])
+    return im, {'ai': True, 'credit': 'AI-generated illustration', 'title': '', 'creator': '', 'license': '', 'license_version': '',
+                'license_url': '', 'landing': '', 'source': 'cloudflare-workers-ai', 'query': prompt[:200], 'chosen_by': 'ai-illustration'}
+
+
+def best_cover(queries, topic, judge=None, category='', prompt=''):
+    """The cover image policy: a real NASA photo for space/physics/Earth stories when one fits; otherwise
+    an original AI illustration of the story; otherwise the best openly licensed stock photo. IMAGE_SOURCE
+    = auto (default) | photos (never AI) | ai (illustration first)."""
+    mode = _env('IMAGE_SOURCE', 'auto').lower()
+    if mode == 'ai':
+        return illustration(prompt) or choose(queries, topic, judge, category)
+    if mode == 'photos':
+        return choose(queries, topic, judge, category)
+    if category in NASA_TOPICS:
+        found = choose(queries, topic, judge, category, sources=('nasa',))
+        if found: return found
+    return illustration(prompt) or choose(queries, topic, judge, category)
 
 
 def find(query):

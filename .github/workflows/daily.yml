@@ -49,6 +49,7 @@ jobs:
       S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
       S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
       TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
       # Non-secret configuration (… -> Variables). Unset variables fall back to code defaults.
       SUPABASE_URL: ${{ vars.SUPABASE_URL }}
@@ -89,6 +90,8 @@ jobs:
       REQUIRE_APPROVAL: ${{ vars.REQUIRE_APPROVAL }}
       REVIEW_HOURS: ${{ vars.REVIEW_HOURS }}
       IMAGES: ${{ vars.IMAGES }}
+      CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
+      IMAGE_SOURCE: ${{ vars.IMAGE_SOURCE }}
       MUSIC: ${{ vars.MUSIC }}
       CONTENT_MODE: ${{ vars.CONTENT_MODE }}
       RUN_DAY: ${{ github.event_name != 'schedule' && inputs.day || '' }}

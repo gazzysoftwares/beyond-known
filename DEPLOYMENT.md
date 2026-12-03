@@ -133,7 +133,11 @@ Supabase project from pausing.
   then Openverse (CC0/CC BY). Minimum 1000x900 px so covers stay sharp; the AI judge (Gemini sees
   thumbnails) rejects people, logos, text-heavy or off-topic images. The cover shows the photo vivid with
   the text on a gradient; inner slides use the same photo blurred. Gemini image generation is not
-  available on the free tier (HTTP 429), so no AI illustrations are made.
+  available on the free tier (HTTP 429). AI illustrations come from FLUX on **Cloudflare Workers AI**
+  (free plan: 10,000 Neurons/day, ~100 per image; over the limit requests fail, never billed). Policy
+  (`IMAGE_SOURCE=auto`): a real NASA photo for space/physics/Earth stories when one fits, otherwise an
+  original AI illustration (labelled "AI illustration" on the cover and in the caption), otherwise the best
+  stock photo. Needs the `CF_API_TOKEN` secret (Workers AI permission) and the `CF_ACCOUNT_ID` variable.
 
 ### Running without AI
 
