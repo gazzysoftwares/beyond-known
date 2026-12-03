@@ -25,6 +25,25 @@ Deno.serve(async (req) => {
   }
   let update: any;
   try { update = await req.json(); } catch { return new Response("ok"); }
+  const post = update?.channel_post;
+  if (post?.chat?.id) {
+    // Record what appears in OUR channel, so a run can confirm an unconfirmed send instead of repeating it.
+    const want = (Deno.env.get("TELEGRAM_POST_CHAT_ID") ?? "").replace(/^@/, "").toLowerCase();
+    const isOurs = want && (String(post.chat.id) === want || String(post.chat.username ?? "").toLowerCase() === want);
+    if (isOurs) {
+      const key = Deno.env.get("BK_SECRET_KEY") ?? "";
+      try {
+        await fetch(`${Deno.env.get("SUPABASE_URL")}/rest/v1/bk_channel_posts?on_conflict=chat,message_id`, {
+          method: "POST",
+          headers: { apikey: key, Authorization: `Bearer ${key}`, "content-type": "application/json",
+                     Prefer: "resolution=ignore-duplicates,return=minimal" },
+          body: JSON.stringify({ chat: want, message_id: post.message_id, media_group_id: String(post.media_group_id ?? ""),
+                                 text_head: String(post.caption ?? post.text ?? "").slice(0, 120) }),
+        });
+      } catch (_) { /* best effort; Telegram must still get a 200 */ }
+    }
+    return new Response("ok");
+  }
   const msg = update?.message;
   if (msg?.chat?.type === "private" && msg.chat.id) {
     // Lets the bot owner find the ID to set as TELEGRAM_ADMIN_CHAT_ID. Reveals only the sender's own ID.

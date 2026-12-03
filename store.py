@@ -7,7 +7,7 @@ from __future__ import annotations
 import datetime as dt, json, os, sqlite3, time
 from pathlib import Path
 
-SCHEMA_VERSION = 5  # Supabase migration version this code expects (supabase/migrations)
+SCHEMA_VERSION = 6  # Supabase migration version this code expects (supabase/migrations)
 TOPIC_STATUSES = ('published', 'publishing', 'draft', 'approved', 'rejected')  # topics not to repeat
 
 
@@ -56,6 +56,8 @@ SQLITE_MIGRATIONS = [
     ["ALTER TABLE jobs ADD COLUMN telegram_post TEXT NOT NULL DEFAULT ''"],
     # 5: settings maintained by the runs (mirrors 20261130140000_settings.sql)
     ["CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at TEXT NOT NULL)"],
+    # 6: posts seen in our Telegram channel (mirrors 20261203120000_channel_posts.sql)
+    ["CREATE TABLE IF NOT EXISTS channel_posts(id INTEGER PRIMARY KEY AUTOINCREMENT,chat TEXT NOT NULL,message_id INTEGER NOT NULL,media_group_id TEXT NOT NULL DEFAULT '',text_head TEXT NOT NULL DEFAULT '',posted_at TEXT NOT NULL,UNIQUE(chat,message_id))"],
 ]
 JOB_FIELDS = {'status', 'topic', 'format', 'container', 'media', 'package', 'error', 'lease_expires', 'review_token', 'review_deadline', 'media_urls', 'telegram_post'}
 JSON_FIELDS = ('package', 'media_urls')
@@ -146,6 +148,15 @@ class SQLiteStore:
     def recent_topics(self, limit=30):
         marks = ','.join('?' * len(TOPIC_STATUSES))
         return [r[0] for r in self.db.execute(f"SELECT topic FROM jobs WHERE status IN ({marks}) AND topic<>'' ORDER BY day DESC LIMIT ?", (*TOPIC_STATUSES, limit))]
+
+    def channel_posts(self, since):
+        return [dict(r) for r in self.db.execute('SELECT message_id,text_head,posted_at FROM channel_posts WHERE posted_at>=? ORDER BY posted_at', (since,))]
+
+    def add_channel_post(self, chat, message_id, text_head, media_group_id=''):
+        self.db.execute('INSERT OR IGNORE INTO channel_posts(chat,message_id,media_group_id,text_head,posted_at) VALUES (?,?,?,?,?)', (chat, message_id, media_group_id, text_head, utcnow().isoformat()))
+
+    def prune_channel_posts(self, before):
+        self.db.execute('DELETE FROM channel_posts WHERE posted_at<?', (before,))
 
     def get_setting(self, key):
         r = self.db.execute('SELECT value,updated_at FROM settings WHERE key=?', (key,)).fetchone()
@@ -297,6 +308,12 @@ class SupabaseStore:
     def recent_topics(self, limit=30):
         rows = self._req('GET', '/bk_jobs', {'select': 'topic', 'status': 'in.(' + ','.join(TOPIC_STATUSES) + ')', 'topic': 'neq.', 'order': 'day.desc', 'limit': str(limit)})
         return [r['topic'] for r in rows]
+
+    def channel_posts(self, since):
+        return self._req('GET', '/bk_channel_posts', {'select': 'message_id,text_head,posted_at', 'posted_at': 'gte.' + since, 'order': 'posted_at.asc'})
+
+    def prune_channel_posts(self, before):
+        self._req('DELETE', '/bk_channel_posts', {'posted_at': 'lt.' + before}, prefer='return=minimal')
 
     def get_setting(self, key):
         rows = self._req('GET', '/bk_settings', {'key': 'eq.' + key, 'select': 'value,updated_at'})

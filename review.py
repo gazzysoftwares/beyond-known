@@ -118,7 +118,7 @@ def setup(function_url):
         # The webhook function answers any private message with the sender's ID, so the owner sees
         # immediately whether the message reached this bot.
         call('setWebhook', {'url': function_url, 'secret_token': _env('TELEGRAM_WEBHOOK_SECRET'), 'drop_pending_updates': 'true',
-                            'allowed_updates': json.dumps(['callback_query', 'message'])})
+                            'allowed_updates': json.dumps(['callback_query', 'message', 'channel_post'])})
         out['next'] = 'Message the bot from the approver account: it replies with that account\'s Telegram ID'
         return out
     if not _env('TELEGRAM_ADMIN_CHAT_ID'):
@@ -137,7 +137,7 @@ def setup(function_url):
     secret = _env('TELEGRAM_WEBHOOK_SECRET')
     if not re.fullmatch(r'[A-Za-z0-9_-]{16,256}', secret): raise RuntimeError('TELEGRAM_WEBHOOK_SECRET must be 16-256 of A-Z a-z 0-9 _ -')
     call('setWebhook', {'url': function_url, 'secret_token': secret, 'drop_pending_updates': 'true',
-                        'allowed_updates': json.dumps(['callback_query', 'message'])})
+                        'allowed_updates': json.dumps(['callback_query', 'message', 'channel_post'])})
     info = call('getWebhookInfo')
     out['webhook'] = {'url_set': info.get('url') == function_url, 'pending': info.get('pending_update_count'), 'last_error': info.get('last_error_message', '')}
     call('sendMessage', {'chat_id': _env('TELEGRAM_ADMIN_CHAT_ID'), 'text': '✅ Beyond Known is connected. Daily drafts will arrive here for approval.'})

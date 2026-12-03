@@ -550,17 +550,33 @@ class UnconfirmedAndHealthTests(unittest.TestCase):
     def setUp(self): ReviewFlowTests.setUp(self)
     def tearDown(self): ReviewFlowTests.tearDown(self)
 
-    def test_timeout_on_channel_post_is_never_retried(self):
+    def unconfirmed_run(self, delivered):
         posts, ig = [], FakeIG()
-        def flaky(u, c, f): posts.append(1); raise main.review.TelegramUnconfirmed('Telegram sendMediaGroup not confirmed: ReadTimeout')
-        with patch.dict(os.environ, {'TELEGRAM_POST_CHAT_ID': '@thebeyondknown'}), patch.object(main.review, 'post_to_channel', side_effect=flaky), \
-             patch.object(main, 'ig', ig):
+        def flaky(u, c, f):
+            posts.append(c)
+            if len(posts) == 1:
+                if delivered:  # it did reach the channel: the webhook records it
+                    st = self.store(); st.add_channel_post('thebeyondknown', 501, c[:120]); st.close()
+                raise main.review.TelegramUnconfirmed('Telegram sendMediaGroup not confirmed: ReadTimeout')
+            return '502'
+        with patch.dict(os.environ, {'TELEGRAM_POST_CHAT_ID': '@thebeyondknown', 'CHANNEL_CONFIRM_MINUTES': '0'}), \
+             patch.object(main.review, 'post_to_channel', side_effect=flaky), patch.object(main, 'ig', ig):
             main.daily()
             st = self.store(); st.review(self.sent[0][0], self.sent[0][1], 'approved'); st.close()
+            main.daily()
+            self.assertEqual(self.job()['status'], 'approved')  # Instagram done, channel still unconfirmed: not finished
             main.daily(); main.daily()
-        self.assertEqual(len(posts), 1)                      # no automatic repost
-        j = self.job(); self.assertEqual((j['telegram_post'], j['status']), ('unconfirmed', 'published'))  # Instagram still went out
-        self.assertTrue(any('did not confirm' in str(c) for c in main.review.notify.call_args_list))
+        return posts, ig
+
+    def test_unconfirmed_post_that_arrived_is_confirmed_not_repeated(self):
+        posts, ig = self.unconfirmed_run(delivered=True)
+        self.assertEqual(len(posts), 1); self.assertEqual(len(ig.published), 1)
+        j = self.job(); self.assertEqual((j['telegram_post'], j['status']), ('501', 'published'))
+
+    def test_unconfirmed_post_that_never_arrived_is_sent_again(self):
+        posts, ig = self.unconfirmed_run(delivered=False)
+        self.assertEqual(len(posts), 2); self.assertEqual(len(ig.published), 1)  # channel resent once, Instagram never twice
+        j = self.job(); self.assertEqual((j['telegram_post'], j['status']), ('502', 'published'))
 
     def test_telegram_classifies_timeouts_as_unconfirmed(self):
         with patch.dict(os.environ, {'TELEGRAM_BOT_TOKEN': '123:' + 'A' * 35}):

@@ -834,10 +834,30 @@ def expire_reviews(st, host):
                     try: cleanup_media(st,host,day=str(job['day']))
                     except Exception as e: LOG.warning('Media cleanup deferred: %s',e)
 
-def channel_unconfirmed(day, p):
-    LOG.warning('Telegram did not confirm the channel post for %s; not retrying automatically',day)
-    review.notify(f'⚠️ Telegram did not confirm the channel post for {day} ({p.get("topic","")[:80]}). '
-                  'Please check the channel: if the post is missing, forward the draft from this chat. It will not be re-sent automatically, to avoid a duplicate.')
+UNSURE=('sending','unconfirmed')  # channel post states that need checking before anything is re-sent
+
+def channel_marker(state):
+    return f'{state}:{state_store.utcnow().isoformat()}'
+
+def head(text):
+    return ' '.join(str(text or '').split())[:60].casefold()
+
+def resolve_channel_post(st, day, run_id, marker, cap):
+    """An earlier send wasn't confirmed. The webhook records every post in our channel, so check it:
+    found -> record it as posted (no duplicate); still missing after CHANNEL_CONFIRM_MINUTES -> send
+    again (nothing lost). Returns True when the post should be (re)sent now."""
+    state,_,stamp=marker.partition(':')
+    try: since=dt.datetime.fromisoformat(stamp)-dt.timedelta(minutes=5)
+    except ValueError: since=state_store.utcnow()-dt.timedelta(days=2)
+    want=head(cap)
+    for post in st.channel_posts(since.isoformat()):
+        if want and head(post.get('text_head'))==want:
+            st.update_job(day,run_id,telegram_post=str(post['message_id']))
+            LOG.info('Channel post for %s was delivered after all (message %s); not re-sending',day,post['message_id']);return False
+    if state_store.utcnow()-since>=dt.timedelta(minutes=5+limit('CHANNEL_CONFIRM_MINUTES',15)):
+        LOG.info('Channel post for %s never appeared in the channel; sending it again',day)
+        st.update_job(day,run_id,telegram_post='');return True
+    LOG.info('Channel post for %s is unconfirmed; checking again next run',day);return False
 
 def publish_approved(st, host, run_id, today):
     """Post drafts the reviewer approved, using the exact files they saw, to every destination that is
@@ -848,13 +868,16 @@ def publish_approved(st, host, run_id, today):
     tg_on=bool(review.channel()) and review.configured()
     for job in st.jobs_with_status('approved'):
         day=str(job['day'])
-        tg_due=tg_on and not job.get('telegram_post')  # '', never 'sending'/'unconfirmed'/a message id
-        if not tg_due and not ig_on:
+        tp=job.get('telegram_post') or ''
+        ig_done=bool(job.get('media'))  # Instagram media id saved: already posted there
+        tg_due=tg_on and not tp                    # never sent
+        tg_check=tg_on and tp.startswith(UNSURE)   # sent, but not confirmed
+        if not (tg_due or tg_check) and not (ig_on and not ig_done):
             LOG.info('Draft for %s is approved; no destination is switched on (Telegram channel / Instagram), so it is not posted',day);continue
         # The Instagram slot belongs to the draft's own day, so a late approval never takes the next day's
         # slot. A saved container means an interrupted attempt already charged this slot.
-        ig_room=ig_on and (bool(job.get('container')) or st.quota_used('ig:'+day,'ig_publish')<limit('IG_DAILY_PUBLISH_LIMIT',1))
-        if not tg_due and not ig_room:
+        ig_room=ig_on and not ig_done and (bool(job.get('container')) or st.quota_used('ig:'+day,'ig_publish')<limit('IG_DAILY_PUBLISH_LIMIT',1))
+        if not (tg_due or tg_check) and not ig_room:
             LOG.info('Approved draft %s waits: its Instagram publish slot is used',day);continue
         if not st.begin_publish(day,run_id,limit('LEASE_MINUTES',30)*60): continue  # another run owns it, or it just expired
         p=job.get('package') or {}
@@ -862,23 +885,23 @@ def publish_approved(st, host, run_id, today):
             urls=job.get('media_urls') or []
             if not urls: raise RuntimeError('approved draft has no uploaded media')
             cap=caption(p);fmt=job.get('format') or 'carousel'
-            if job.get('telegram_post')=='sending':  # an earlier run stopped mid-send: it may have posted
-                st.update_job(day,run_id,telegram_post='unconfirmed');channel_unconfirmed(day,p)
+            if tg_check: tg_due=resolve_channel_post(st,day,run_id,tp,cap)
             if tg_due:
-                st.update_job(day,run_id,telegram_post='sending')  # marked first: a crash mid-send never leads to a repost
+                st.update_job(day,run_id,telegram_post=channel_marker('sending'))  # marked first: a crash mid-send is checked, not blindly repeated
                 try: msg=review.post_to_channel(urls,cap,fmt)
                 except review.TelegramUnconfirmed:
-                    st.update_job(day,run_id,telegram_post='unconfirmed');channel_unconfirmed(day,p);msg=None
+                    st.update_job(day,run_id,telegram_post=channel_marker('unconfirmed'));msg=None
+                    LOG.warning('Telegram did not confirm the channel post for %s; the next run checks the channel before re-sending',day)
                 except Exception:
                     st.update_job(day,run_id,telegram_post='');raise  # Telegram refused it: nothing was posted, retry later
                 if msg:
                     st.update_job(day,run_id,telegram_post=msg)
                     LOG.info('Posted approved draft %s to the Telegram channel (message %s)',day,msg)
                     review.notify(f'📣 Posted to the Telegram channel: {p.get("topic","")}')
-            if ig_on and not ig_room:
+            if ig_on and not ig_done and not ig_room:
                 st.update_job(day,run_id,lease_expires=None)  # Instagram later, within the review window
                 LOG.info('Instagram post for %s waits: its publish slot is used',day);return False
-            if ig_on:
+            if ig_on and not ig_done:
                 reserved=bool(job.get('container'))  # an interrupted attempt already charged the slot
                 cid=create_container(urls,fmt,cap)
                 check_deadline('publishing')
@@ -886,10 +909,13 @@ def publish_approved(st, host, run_id, today):
                 if not reserved: reserve_publish(st,day)
                 st.update_job(day,run_id,status='publishing')  # before publishing: reconcilable, never re-posted
                 mid=publish_container(cid)
-                st.update_job(day,run_id,status='published',media=mid,lease_expires=None)
+                st.update_job(day,run_id,status='approved',media=mid)  # Instagram done; finished below once every destination is
                 LOG.info('Published approved draft %s to Instagram as %s',day,mid);review.notify(f'📣 Posted to Instagram: {p.get("topic","")}')
-            else:
-                st.update_job(day,run_id,status='published',lease_expires=None)
+            current=st.get_job(day) or {}
+            if tg_on and str(current.get('telegram_post') or '').startswith(UNSURE):
+                st.update_job(day,run_id,lease_expires=None)  # channel post still being confirmed: finish on a later run
+                LOG.info('Draft %s waits for its channel post to be confirmed',day);return False
+            st.update_job(day,run_id,status='published',lease_expires=None)
             try: cleanup_media(st,host,day=day)
             except Exception as e: LOG.warning('Media cleanup deferred to next run: %s',e)
             return True
@@ -912,6 +938,8 @@ def daily(force_format=None):
     try:
         enforce_limits(st)
         st.prune_events(state_store.utcnow()-dt.timedelta(days=limit('EVENT_RETENTION_DAYS',90)))
+        try: st.prune_channel_posts((state_store.utcnow()-dt.timedelta(days=7)).isoformat())
+        except Exception as e: LOG.warning('Channel post log not pruned (%s)',type(e).__name__)
         reviewing=review_mode()
         host=media_host.open_media() if enabled('AUTO_PUBLISH') or reviewing else None
         if ig_configured():
