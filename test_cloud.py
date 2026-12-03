@@ -543,6 +543,47 @@ class LateApprovalTests(unittest.TestCase):
         self.assertNotEqual(j['review_token'], old_token); self.assertEqual(st.review(j['day'], old_token, 'approved'), 'failed'); st.close()
 
 
+class UnconfirmedAndHealthTests(unittest.TestCase):
+    job = DailyRunTests.job
+    TG = ReviewFlowTests.TG
+    store = ReviewFlowTests.store
+    def setUp(self): ReviewFlowTests.setUp(self)
+    def tearDown(self): ReviewFlowTests.tearDown(self)
+
+    def test_timeout_on_channel_post_is_never_retried(self):
+        posts, ig = [], FakeIG()
+        def flaky(u, c, f): posts.append(1); raise main.review.TelegramUnconfirmed('Telegram sendMediaGroup not confirmed: ReadTimeout')
+        with patch.dict(os.environ, {'TELEGRAM_POST_CHAT_ID': '@thebeyondknown'}), patch.object(main.review, 'post_to_channel', side_effect=flaky), \
+             patch.object(main, 'ig', ig):
+            main.daily()
+            st = self.store(); st.review(self.sent[0][0], self.sent[0][1], 'approved'); st.close()
+            main.daily(); main.daily()
+        self.assertEqual(len(posts), 1)                      # no automatic repost
+        j = self.job(); self.assertEqual((j['telegram_post'], j['status']), ('unconfirmed', 'published'))  # Instagram still went out
+        self.assertTrue(any('did not confirm' in str(c) for c in main.review.notify.call_args_list))
+
+    def test_telegram_classifies_timeouts_as_unconfirmed(self):
+        with patch.dict(os.environ, {'TELEGRAM_BOT_TOKEN': '123:' + 'A' * 35}):
+            with patch.object(main.review.requests, 'post', side_effect=main.requests.ReadTimeout()):
+                with self.assertRaises(main.review.TelegramUnconfirmed): main.review.call('sendMessage', {})
+            with patch.object(main.review.requests, 'post', side_effect=main.requests.ConnectTimeout()):
+                with self.assertRaises(RuntimeError) as cm: main.review.call('sendMessage', {})
+                self.assertNotIsInstance(cm.exception, main.review.TelegramUnconfirmed)  # never reached Telegram: safe to retry
+
+    def test_gemini_moves_behind_groq_after_two_failed_runs_then_recovers(self):
+        st = self.store()
+        try:
+            env = {'GEMINI_API_KEY': 'k', 'AI_BASE_URL': 'https://g.example/v1', 'AI_API_KEY': 'x', 'AI_MODEL': 'm', 'AI_PROVIDER': 'auto'}
+            with patch.dict(os.environ, env):
+                for _ in range(2):
+                    main.load_gemini_health(st); main.RUN['gemini_down'] = True; main.save_gemini_health(st)
+                main.load_gemini_health(st); self.assertEqual(main.ai_providers(), ['openai', 'gemini'])
+                main.RUN.update(gemini_down=False, gemini_ok=True); main.save_gemini_health(st)
+                main.load_gemini_health(st); self.assertEqual(main.ai_providers(), ['gemini', 'openai'])
+        finally:
+            main.RUN.update(gemini_down=False, gemini_ok=False, gemini_demoted=False); st.close()
+
+
 class CreditSanitisingTests(unittest.TestCase):
     def test_third_party_metadata_cannot_inject_mentions_tags_or_links(self):
         r = {'title': 'Calm #ad loop @spammer', 'creator': 'DJ @promo visit https://evil.example/x or bit.ly/abc #follow', 'license': 'by',

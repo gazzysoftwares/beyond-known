@@ -18,12 +18,21 @@ def _env(name, default=''): return (os.getenv(name) or default).strip()
 def configured(): return bool(_env('TELEGRAM_BOT_TOKEN') and _env('TELEGRAM_ADMIN_CHAT_ID'))
 
 
+class TelegramUnconfirmed(RuntimeError):
+    """Telegram may or may not have carried out the request (timeout or dropped connection after sending)."""
+
+
 def call(method, data=None, files=None, timeout=60):
     token = _env('TELEGRAM_BOT_TOKEN')
     if not re.fullmatch(r'\d+:[A-Za-z0-9_-]{30,}', token): raise RuntimeError('TELEGRAM_BOT_TOKEN is missing or malformed')
     try: r = requests.post(API.format(token=token, method=method), data=data, files=files, timeout=timeout)
+    except requests.ConnectTimeout:
+        raise RuntimeError(f'Telegram {method} failed: ConnectTimeout') from None  # never reached Telegram
+    except (requests.ReadTimeout, requests.ConnectionError) as e:
+        # The request may have been delivered before the connection dropped: the caller must not repeat it blindly.
+        # (Exception text would contain the URL, which contains the token: report the type only.)
+        raise TelegramUnconfirmed(f'Telegram {method} not confirmed: {type(e).__name__}') from None
     except requests.RequestException as e:
-        # The exception text usually contains the URL, which contains the token: report the type only.
         raise RuntimeError(f'Telegram {method} failed: {type(e).__name__}') from None
     try: body = r.json()
     except ValueError: body = {}

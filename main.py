@@ -178,6 +178,7 @@ def ai_providers():
     out=[]
     if env('GEMINI_API_KEY'): out.append('gemini')
     if env('AI_BASE_URL') and env('AI_API_KEY') and env('AI_MODEL'): out.append('openai')
+    if RUN.get('gemini_demoted') and len(out)>1 and out[0]=='gemini': out=out[1:]+['gemini']  # recently unreliable: try last
     return out
 
 def ai_provider():
@@ -269,11 +270,11 @@ def ai_call(provider, prompt, data, images=None):
         for name in ranked[:limit('GEMINI_MAX_MODELS',3)]:
             for attempt in range(limit('GEMINI_RETRIES',2)+1):
                 check_deadline('AI request')
-                try: r=requests.post(f'{GEMINI_API}/models/{name}:generateContent',headers={'x-goog-api-key':key},json=body,timeout=max(10,min(limit('GEMINI_TIMEOUT_SECONDS',75),time_left())))
+                try: r=requests.post(f'{GEMINI_API}/models/{name}:generateContent',headers={'x-goog-api-key':key},json=body,timeout=max(10,min(limit('GEMINI_TIMEOUT_SECONDS',45),time_left())))
                 except requests.RequestException as e:
                     last=f'Gemini {name}: {type(e).__name__}';break      # hung/overloaded: next model
                 if r.ok:
-                    RUN['ai_model']=name
+                    RUN['ai_model']=name;RUN['gemini_ok']=True
                     return ai_result(provider,lambda: ''.join(p.get('text','') for p in r.json()['candidates'][0]['content']['parts']))
                 last=f'Gemini HTTP {r.status_code} for {name}: {r.text[:160]}'
                 if r.status_code not in (500,503) : break      # 429/404/400: move on to the next model
@@ -785,6 +786,27 @@ def review_deadline_from(created):
     while last<created+dt.timedelta(hours=6): last+=dt.timedelta(days=1)
     return max(hours,last)
 
+def load_gemini_health(st):
+    """After Gemini has failed in GEMINI_DEMOTE_AFTER runs in a row, Groq goes first for 24 hours, then
+    Gemini gets another chance. Saves minutes per run while Gemini's free tier is overloaded."""
+    RUN.update(gemini_demoted=False,gemini_ok=False)
+    try:
+        h=json.loads((st.get_setting('gemini_health') or {}).get('value') or '{}')
+        if h.get('until') and not is_past(h['until']):
+            RUN['gemini_demoted']=True;LOG.info('Gemini failed in recent runs; trying Groq first until %s',h['until'][:16])
+    except Exception as e: LOG.warning('Gemini health unavailable (%s)',type(e).__name__)
+
+def save_gemini_health(st):
+    if not (RUN.get('gemini_ok') or RUN.get('gemini_down')): return  # Gemini wasn't used this run
+    try:
+        h=json.loads((st.get_setting('gemini_health') or {}).get('value') or '{}')
+        if RUN.get('gemini_ok'): h={'fails':0}
+        else:
+            h['fails']=h.get('fails',0)+1
+            if h['fails']>=limit('GEMINI_DEMOTE_AFTER',2): h['until']=(state_store.utcnow()+dt.timedelta(hours=24)).isoformat();h['fails']=0
+        st.set_setting('gemini_health',json.dumps(h))
+    except Exception as e: LOG.warning('Could not save Gemini health (%s)',type(e).__name__)
+
 def review_mode():
     """Telegram review is on when the bot is configured (REQUIRE_APPROVAL=false turns it off)."""
     return review.configured() and env('REQUIRE_APPROVAL','true').lower() not in ('0','false','no')
@@ -812,6 +834,11 @@ def expire_reviews(st, host):
                     try: cleanup_media(st,host,day=str(job['day']))
                     except Exception as e: LOG.warning('Media cleanup deferred: %s',e)
 
+def channel_unconfirmed(day, p):
+    LOG.warning('Telegram did not confirm the channel post for %s; not retrying automatically',day)
+    review.notify(f'⚠️ Telegram did not confirm the channel post for {day} ({p.get("topic","")[:80]}). '
+                  'Please check the channel: if the post is missing, forward the draft from this chat. It will not be re-sent automatically, to avoid a duplicate.')
+
 def publish_approved(st, host, run_id, today):
     """Post drafts the reviewer approved, using the exact files they saw, to every destination that is
     switched on: the Telegram channel (TELEGRAM_POST_CHAT_ID) and Instagram (AUTO_PUBLISH). Each
@@ -821,7 +848,7 @@ def publish_approved(st, host, run_id, today):
     tg_on=bool(review.channel()) and review.configured()
     for job in st.jobs_with_status('approved'):
         day=str(job['day'])
-        tg_due=tg_on and not job.get('telegram_post')
+        tg_due=tg_on and not job.get('telegram_post')  # '', never 'sending'/'unconfirmed'/a message id
         if not tg_due and not ig_on:
             LOG.info('Draft for %s is approved; no destination is switched on (Telegram channel / Instagram), so it is not posted',day);continue
         # The Instagram slot belongs to the draft's own day, so a late approval never takes the next day's
@@ -835,11 +862,19 @@ def publish_approved(st, host, run_id, today):
             urls=job.get('media_urls') or []
             if not urls: raise RuntimeError('approved draft has no uploaded media')
             cap=caption(p);fmt=job.get('format') or 'carousel'
+            if job.get('telegram_post')=='sending':  # an earlier run stopped mid-send: it may have posted
+                st.update_job(day,run_id,telegram_post='unconfirmed');channel_unconfirmed(day,p)
             if tg_due:
-                msg=review.post_to_channel(urls,cap,fmt)
-                st.update_job(day,run_id,telegram_post=msg)  # recorded at once: never posted to the channel twice
-                LOG.info('Posted approved draft %s to the Telegram channel (message %s)',day,msg)
-                review.notify(f'📣 Posted to the Telegram channel: {p.get("topic","")}')
+                st.update_job(day,run_id,telegram_post='sending')  # marked first: a crash mid-send never leads to a repost
+                try: msg=review.post_to_channel(urls,cap,fmt)
+                except review.TelegramUnconfirmed:
+                    st.update_job(day,run_id,telegram_post='unconfirmed');channel_unconfirmed(day,p);msg=None
+                except Exception:
+                    st.update_job(day,run_id,telegram_post='');raise  # Telegram refused it: nothing was posted, retry later
+                if msg:
+                    st.update_job(day,run_id,telegram_post=msg)
+                    LOG.info('Posted approved draft %s to the Telegram channel (message %s)',day,msg)
+                    review.notify(f'📣 Posted to the Telegram channel: {p.get("topic","")}')
             if ig_on and not ig_room:
                 st.update_job(day,run_id,lease_expires=None)  # Instagram later, within the review window
                 LOG.info('Instagram post for %s waits: its publish slot is used',day);return False
@@ -873,6 +908,7 @@ def daily(force_format=None):
     st=state_store.open_store(ROOT);st.check_schema();RUN['store']=st
     run_id,trigger=run_identity();buf=EventBuffer(run_id,day);LOG.addHandler(buf)
     st.start_run(run_id,day,trigger);outcome='error'
+    load_gemini_health(st)
     try:
         enforce_limits(st)
         st.prune_events(state_store.utcnow()-dt.timedelta(days=limit('EVENT_RETENTION_DAYS',90)))
@@ -958,11 +994,12 @@ def daily(force_format=None):
                 # Runner minutes are billed rounded up; add an allowance for checkout/setup steps.
                 billed=(math.ceil(seconds/60)+limit('ACTIONS_SETUP_MINUTES',2))*60
                 st.consume_quota('actions:'+dt.datetime.now(dt.timezone.utc).strftime('%Y-%m'),'actions_seconds',billed,10**12)
+            save_gemini_health(st)
             st.finish_run(run_id,outcome,seconds)
             LOG.removeHandler(buf);st.add_events(buf.events)
         except Exception as e: LOG.warning('Could not persist run summary: %s',e)
         finally:
-            LOG.removeHandler(buf);RUN.update(deadline=None,store=None,ig_token=None,gemini_down=False);st.close()
+            LOG.removeHandler(buf);RUN.update(deadline=None,store=None,ig_token=None,gemini_down=False,gemini_ok=False,gemini_demoted=False);st.close()
 
 def check(fmt, media_roundtrip=False, ai_ping=False):
     """Validate configuration, database schema and quotas without generating or publishing anything."""
