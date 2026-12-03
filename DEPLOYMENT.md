@@ -180,11 +180,12 @@ renewal keeps failing, the bot warns you on Telegram 10 days before expiry.
 - Manual reset (only after checking Instagram): in the SQL editor,
   `update bk_jobs set status='failed', attempts=0 where day='YYYY-MM-DD';`
 
-- Telegram channel posts are marked `sending` before the request. The webhook records every post that
-  appears in the channel (`bk_channel_posts`, kept 7 days). If Telegram times out after a send, the next
-  run checks that record: found -> marked as posted (no duplicate); still missing after
-  `CHANNEL_CONFIRM_MINUTES` (15) -> sent again (nothing lost). A draft counts as published only when
-  every destination is done; Instagram is never posted twice (its media id is stored).
+- Telegram channel posts are marked `sending` before the request. If Telegram times out after a send,
+  the next run looks in the channel (bots never receive their own posts as updates, so it silently
+  forwards the newest channel messages to the admin chat, compares their text and deletes the copies):
+  found -> marked as posted (no duplicate); still missing after `CHANNEL_CONFIRM_MINUTES` (15) -> sent
+  again (nothing lost). `mode: check` proves the look-up on the latest real post. A draft counts as
+  published only when every destination is done; Instagram is never posted twice (its media id is stored).
 - Gemini health is remembered in `bk_settings`: after it fails in 2 runs in a row (`GEMINI_DEMOTE_AFTER`),
   Groq goes first for 24 hours, then Gemini is tried again. Gemini requests time out after 45 s.
 
