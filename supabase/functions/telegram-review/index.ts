@@ -10,6 +10,41 @@ const json = (body: unknown) =>
 const answer = (id: string, text: string) =>
   json({ method: "answerCallbackQuery", callback_query_id: id, text, show_alert: true });
 
+// The scheduled runs (UTC) that post approved drafts; keep in sync with .github/workflows/daily.yml.
+const RUNS = [[5, 23], [13, 23], [15, 47]];
+
+function nextRun(now = new Date()): string {
+  const mins = now.getUTCHours() * 60 + now.getUTCMinutes();
+  const next = RUNS.find(([h, m]) => h * 60 + m > mins + 2) ?? RUNS[0];
+  const ist = (next[0] * 60 + next[1] + 330) % 1440; // IST = UTC+5:30
+  const when = `${String(Math.floor(ist / 60)).padStart(2, "0")}:${String(ist % 60).padStart(2, "0")} IST`;
+  return (RUNS.find(([h, m]) => h * 60 + m > mins + 2) ? "today ~" : "tomorrow ~") + when;
+}
+
+// The review message with its buttons removed and a status line in place of the "Approve to post" footer.
+function withStatus(cq: any, status: string) {
+  const msg = cq.message;
+  if (!msg?.chat?.id || !msg.message_id || typeof msg.text !== "string") return null;
+  const base = msg.text.replace(/\s*Approve to post it[\s\S]*$/, "").replace(/\s*(✅ APPROVED|❌ REJECTED|ℹ️ No longer open)[\s\S]*$/, "").trimEnd();
+  return { method: "editMessageText", chat_id: msg.chat.id, message_id: msg.message_id,
+           text: `${base}\n\n${status}`.slice(0, 4096), disable_web_page_preview: true,
+           reply_markup: { inline_keyboard: [] } };
+}
+
+// Answers the tap (toast) through the Bot API, so the webhook response itself can edit the message.
+// Without TELEGRAM_BOT_TOKEN the tap spinner simply times out; the message still updates.
+async function toast(id: string, text: string): Promise<boolean> {
+  const token = Deno.env.get("TELEGRAM_BOT_TOKEN") ?? "";
+  if (!/^\d+:[A-Za-z0-9_-]{30,}$/.test(token)) return false;
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ callback_query_id: id, text }),
+    });
+    return r.ok;
+  } catch (_) { return false; }
+}
+
 function same(a: string, b: string): boolean {
   if (!a || !b || a.length !== b.length) return false;
   let diff = 0;
@@ -73,10 +108,24 @@ Deno.serve(async (req) => {
     result = r.ok ? String(await r.json()) : `error ${r.status}`;
   } catch (_) { /* answered below */ }
 
-  if (result === "ok") {
-    return answer(cq.id, decision === "approved"
-      ? `✅ Approved. ${m[2]} will be posted at the next scheduled run.`
-      : `❌ Rejected. Nothing will be posted for ${m[2]}.`);
+  const stamp = new Date(Date.now() + 330 * 60000).toISOString().slice(11, 16) + " IST";
+  let status = "", reply = "";
+  if (result === "ok" && decision === "approved") {
+    status = `✅ APPROVED at ${stamp}
+⏳ Posting ${nextRun()} to Instagram and the Telegram channel. You'll get a message here when it's live.`;
+    reply = `✅ Approved. Posting ${nextRun()}.`;
+  } else if (result === "ok") {
+    status = `❌ REJECTED at ${stamp}. Nothing will be posted for ${m[2]}.`;
+    reply = `❌ Rejected. Nothing will be posted for ${m[2]}.`;
+  } else if (/^(draft|approved|publishing|published|rejected|expired|failed|stale|not_found)$/.test(result)) {
+    if (result === "draft" || result === "not_found") result = "replaced by a newer draft";
+    status = `ℹ️ No longer open: this draft is ${result}.`;
+    reply = `No change: this draft is ${result}.`;
+  } else {
+    return answer(cq.id, `Could not record your answer (${result}). Try again in a minute.`); // buttons stay
   }
-  return answer(cq.id, `No change: this draft is ${result}.`);
+  const edit = withStatus(cq, status);
+  if (!edit) return answer(cq.id, reply);
+  await toast(cq.id, reply);
+  return json(edit);
 });

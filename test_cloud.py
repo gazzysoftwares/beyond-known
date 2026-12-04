@@ -931,4 +931,19 @@ class AIProviderTests(unittest.TestCase):
         self.assertLess(len(json.dumps(seen)), 16000)  # fits small free-tier context windows
 
 
+
+
+class ReviewStatusTest(unittest.TestCase):
+    def test_status_replaces_buttons(self):
+        calls = []
+        env = {'TELEGRAM_BOT_TOKEN': '1:' + 'a' * 35, 'TELEGRAM_ADMIN_CHAT_ID': '42'}
+        with patch.dict(os.environ, env), patch.object(main.review, 'call', side_effect=lambda m, d=None, f=None, timeout=60: calls.append((m, d))):
+            main.review.review_status({'chat': '42', 'id': 9, 'text': 'Draft'}, 'POSTED')
+            main.review.review_status(None, 'ignored')  # old drafts without a reference: nothing happens
+        self.assertEqual(len(calls), 1)
+        method, data = calls[0]
+        self.assertEqual(method, 'editMessageText'); self.assertEqual(data['message_id'], 9)
+        self.assertEqual(data['text'], 'Draft\n\nPOSTED'); self.assertEqual(json.loads(data['reply_markup']), {'inline_keyboard': []})
+
+
 if __name__ == '__main__': unittest.main()

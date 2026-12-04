@@ -66,7 +66,18 @@ def send_review(day, token, paths, caption_text, package, fmt, chat_id=None):
     text = header + caption_text[:CAPTION_LIMIT - len(header) - len(footer)] + footer
     buttons = {'inline_keyboard': [[{'text': '✅ Approve', 'callback_data': f'a:{day}:{token}'},
                                     {'text': '❌ Reject', 'callback_data': f'r:{day}:{token}'}]]}
-    call('sendMessage', {'chat_id': chat, 'text': text, 'disable_web_page_preview': 'true', 'reply_markup': json.dumps(buttons)})
+    msg = call('sendMessage', {'chat_id': chat, 'text': text, 'disable_web_page_preview': 'true', 'reply_markup': json.dumps(buttons)})
+    # The message id and text (without the footer) let later runs show the posting status on this message.
+    return {'chat': str(chat), 'id': (msg or {}).get('message_id') if isinstance(msg, dict) else None, 'text': text[:len(text) - len(footer)]}
+
+
+def review_status(ref, status):
+    """Best effort: replace the review message's footer/status with `status` and remove its buttons."""
+    if not configured() or not isinstance(ref, dict) or not ref.get('id') or not ref.get('text'): return
+    try: call('editMessageText', {'chat_id': ref.get('chat') or _env('TELEGRAM_ADMIN_CHAT_ID'), 'message_id': int(ref['id']),
+                                  'text': (ref['text'] + '\n\n' + status)[:CAPTION_LIMIT], 'disable_web_page_preview': 'true',
+                                  'reply_markup': json.dumps({'inline_keyboard': []})}, timeout=20)
+    except Exception: pass
 
 
 def channel():

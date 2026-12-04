@@ -976,6 +976,8 @@ def expire_reviews(st, host):
         for job in st.jobs_with_status(status):
             if is_past(job.get('review_deadline')) and st.transition(str(job['day']),status,status='expired',error='review window passed'):
                 LOG.info('Draft for %s expired (%s)',job['day'],status)
+                review.review_status((job.get('package') or {}).get('review_msg'),
+                                     '⌛ EXPIRED: not approved in time, nothing was posted.' if status=='draft' else '⌛ EXPIRED: approved, but posting did not finish in time. Nothing more will be posted.')
                 if host:
                     try: cleanup_media(st,host,day=str(job['day']))
                     except Exception as e: LOG.warning('Media cleanup deferred: %s',e)
@@ -1069,6 +1071,8 @@ def publish_approved(st, host, run_id, today):
                 st.update_job(day,run_id,lease_expires=None)  # channel post still being confirmed: finish on a later run
                 LOG.info('Draft %s waits for its channel post to be confirmed',day);return False
             st.update_job(day,run_id,status='published',lease_expires=None)
+            done=[n for n,ok in (('Instagram',ig_on),('Telegram channel',tg_on)) if ok]
+            review.review_status(p.get('review_msg'),f"✅ APPROVED\n📣 POSTED at {now().strftime('%H:%M %Z')} to {' and '.join(done) or 'nowhere (no destination is on)'}.")
             try: cleanup_media(st,host,day=day)
             except Exception as e: LOG.warning('Media cleanup deferred to next run: %s',e)
             return True
@@ -1145,7 +1149,8 @@ def daily(force_format=None):
                     st.update_job(day,run_id,package=p)
                 deadline=review_deadline_from(state_store.utcnow()).isoformat()
                 st.update_job(day,run_id,review_token=token,review_deadline=deadline,media_urls=urls,lease_expires=None)
-                review.send_review(day,token,paths,cap,p,fmt)  # failure -> job marked failed below; never approvable
+                ref=review.send_review(day,token,paths,cap,p,fmt)  # failure -> job marked failed below; never approvable
+                if isinstance(ref,dict) and ref.get('id'): p['review_msg']=ref;st.update_job(day,run_id,package=p)
                 LOG.info('Draft for %s sent to Telegram for review',day)
             elif host:
                 if st.quota_used('ig:'+day,'ig_publish')>=limit('IG_DAILY_PUBLISH_LIMIT',1): raise QuotaExceeded('IG_DAILY_PUBLISH_LIMIT already used today')
