@@ -81,6 +81,7 @@ Repository → Settings → Secrets and variables → Actions.
 | `TELEGRAM_POST_CHAT_ID` | optional – `@yourchannel` or `-100…` id: approved drafts are also posted to this Telegram channel (the bot must be a channel admin with "Post messages"; `telegram-setup` checks it) |
 | `CONTENT_MODE` | optional – `auto` (default: AI writes; if every AI provider is down or over its limit, a basic card is made instead), `ai` (never fall back), `basic` (never use AI: a "story of the day" card with the headline, a short quote from each of two sites and both links; needs no AI key) |
 | `REQUIRE_APPROVAL`, `REVIEW_HOURS`, `IMAGES` | optional – `true`, `36`, `true` |
+| `QUIET_HOURS` | optional – `23-8` (IST hours when nothing posts; an approval made then waits for the next daytime run), `off` to disable |
 | `TELEGRAM_CHANNELS` | optional – empty = built-in 16 channels (@scihubAI and the 15 channels of the "Tech" folder). `TELEGRAM_FOLDERS` accepts `t.me/addlist/…` links, but Telegram's public folder page doesn't list its channels, so list @usernames instead |
 | `VIRAL_LIFT`, `PERFORMANCE_DAYS` | optional – `1.5`, `45`: how much better than average a niche must do, over how many days, to be kept going |
 | `CONTENT_FORMAT`, `TIMEZONE`, `PRIMARY_CHANNEL`, `TELEGRAM_CHANNELS`, `RSS_FEEDS`, `MIN_BRAND_FIT` | optional overrides |

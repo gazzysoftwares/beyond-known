@@ -89,6 +89,7 @@ jobs:
       TELEGRAM_POST_CHAT_ID: ${{ vars.TELEGRAM_POST_CHAT_ID }}
       REQUIRE_APPROVAL: ${{ vars.REQUIRE_APPROVAL }}
       REVIEW_HOURS: ${{ vars.REVIEW_HOURS }}
+      QUIET_HOURS: ${{ vars.QUIET_HOURS }}
       IMAGES: ${{ vars.IMAGES }}
       CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
       IMAGE_SOURCE: ${{ vars.IMAGE_SOURCE }}

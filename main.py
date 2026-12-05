@@ -1013,14 +1013,29 @@ def resolve_channel_post(st, day, run_id, marker, cap):
         st.update_job(day,run_id,telegram_post='');return True
     LOG.info('Channel post for %s is unconfirmed; checking again next run',day);return False
 
+def quiet_hours(t=None):
+    """True during QUIET_HOURS (local TIMEZONE, 'start-end' in whole hours, default 23-8; 'off' disables).
+    GitHub can start a scheduled run hours late; an approved post then waits for a daytime run instead
+    of going out at 3 AM. An approval keeps the draft postable for 24 hours, so waiting never expires it."""
+    spec=env('QUIET_HOURS','23-8').strip().lower()
+    if spec in ('','off','none','0'): return False
+    m=re.fullmatch(r'(\d{1,2})\s*-\s*(\d{1,2})',spec)
+    if not m: raise ValueError('QUIET_HOURS must look like 23-8 (start-end hour) or off')
+    a,b=int(m[1])%24,int(m[2])%24;h=(t or now()).hour
+    return a<=h<b if a<b else (h>=a or h<b)
+
 def publish_approved(st, host, run_id, today):
     """Post drafts the reviewer approved, using the exact files they saw, to every destination that is
     switched on: the Telegram channel (TELEGRAM_POST_CHAT_ID) and Instagram (AUTO_PUBLISH). Each
     destination is recorded as soon as it succeeds, so a retry never posts twice. Returns True if a
-    draft finished posting."""
+    draft finished posting. During quiet hours approved drafts wait for the next daytime run."""
     ig_on=bool(host) and enabled('AUTO_PUBLISH') and ig_configured()
     tg_on=bool(review.channel()) and review.configured()
+    quiet=quiet_hours()
     for job in st.jobs_with_status('approved'):
+        if quiet:
+            LOG.info('Approved draft %s waits: quiet hours (%s, %s); it posts at the next daytime run',
+                     job['day'],env('QUIET_HOURS','23-8'),now().strftime('%H:%M %Z'));continue
         day=str(job['day'])
         tp=job.get('telegram_post') or ''
         ig_done=bool(job.get('media'))  # Instagram media id saved: already posted there

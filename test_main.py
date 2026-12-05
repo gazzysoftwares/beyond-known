@@ -33,4 +33,18 @@ class Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             paths=main.render(p,Path(d),'carousel')
             with main.Image.open(paths[0]) as im: self.assertEqual(im.size,(1080,1350))
+    def test_quiet_hours(self):
+        at=lambda h: main.dt.datetime(2026,12,5,h,30)
+        with patch.dict('os.environ',{'QUIET_HOURS':'23-8'}):
+            self.assertEqual([h for h in range(24) if main.quiet_hours(at(h))],[0,1,2,3,4,5,6,7,23])
+        with patch.dict('os.environ',{'QUIET_HOURS':'1-6'}):
+            self.assertEqual([h for h in range(24) if main.quiet_hours(at(h))],[1,2,3,4,5])
+        with patch.dict('os.environ',{'QUIET_HOURS':'off'}): self.assertFalse(main.quiet_hours(at(3)))
+        with patch.dict('os.environ',{'QUIET_HOURS':'nonsense'}), self.assertRaises(ValueError): main.quiet_hours(at(3))
+    def test_quiet_hours_hold_approved(self):
+        class St:
+            def jobs_with_status(self,s): return [{'day':'2026-12-05','status':'approved'}] if s=='approved' else []
+            def begin_publish(self,*a): raise AssertionError('must not publish during quiet hours')
+        with patch.object(main,'quiet_hours',return_value=True), patch.object(main.review,'channel',return_value='@x'), patch.object(main.review,'configured',return_value=True):
+            self.assertFalse(main.publish_approved(St(),None,'run','2026-12-05'))
 if __name__=='__main__': unittest.main()
