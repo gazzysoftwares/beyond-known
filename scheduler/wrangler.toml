@@ -1,0 +1,10 @@
+name = "beyond-known-scheduler"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+[triggers]
+# UTC; keep in sync with .github/workflows/daily.yml
+crons = ["23 5 * * *", "23 13 * * *", "47 15 * * *"]
+
+# Secret (never in this file): npx wrangler secret put GH_TOKEN
