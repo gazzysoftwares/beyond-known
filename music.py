@@ -21,10 +21,10 @@ MAX_BYTES = 15 * 1024 * 1024
 # Speech, singing and sound effects make a poor reading bed.
 AVOID = re.compile(r'\b(vocals?|voice|singing|sung|lyrics|rap|speech|spoken|podcast|narration|talk|scream|laugh|applause|crowd|siren|alarm|explosion)\b', re.I)
 MOODS = {  # niche -> default searches when the AI gives no mood
-    'Space': ['space ambient music', 'cinematic ambient'], 'Cybersecurity': ['dark electronic music', 'suspense ambient'],
-    'AI': ['electronic ambient music', 'futuristic music'], 'Technology': ['electronic ambient music', 'upbeat electronic'],
-    'Physics': ['minimal piano', 'ambient music'], 'Math': ['minimal piano', 'ambient music'],
-    'Biology': ['nature ambient music', 'calm piano'], 'Earth & Climate': ['nature ambient music', 'calm cinematic'],
+    'Space': ['epic cinematic music', 'space cinematic'], 'Cybersecurity': ['dark electronic music', 'suspense synth'],
+    'AI': ['futuristic electronic music', 'driving electronic'], 'Technology': ['upbeat electronic', 'electronic beat'],
+    'Physics': ['mysterious electronic', 'cinematic'], 'Math': ['curious electronic', 'mystery'],
+    'Biology': ['adventurous percussion', 'uplifting cinematic'], 'Earth & Climate': ['dramatic cinematic', 'intense orchestral'],
     'Health & Mind': ['calm piano', 'relaxing ambient music'],
 }
 
@@ -98,13 +98,14 @@ def download(url, folder):
 
 
 LIBRARY_FILE = Path(__file__).with_name('music_library.json')
-CATEGORY_TAGS = {
-    'Space': ['space', 'wonder', 'cinematic', 'ambient'], 'Cybersecurity': ['dark', 'tense', 'suspense', 'cyber', 'mystery'],
-    'AI': ['ai', 'tech', 'modern', 'electronic'], 'Technology': ['tech', 'modern', 'upbeat', 'electronic'],
-    'Physics': ['curious', 'thoughtful', 'physics', 'wonder'], 'Math': ['math', 'thoughtful', 'piano', 'curious'],
-    'Biology': ['nature', 'biology', 'gentle', 'discovery'], 'Earth & Climate': ['nature', 'climate', 'serious', 'reflective'],
-    'Health & Mind': ['mind', 'calm', 'health', 'piano'],
+CATEGORY_TAGS = {  # reels are short and fast: each niche leans to music with drive
+    'Space': ['space', 'epic', 'cinematic', 'grand', 'wonder'], 'Cybersecurity': ['dark', 'tense', 'cyber', 'driving', 'suspense'],
+    'AI': ['ai', 'electronic', 'futuristic', 'driving', 'tech'], 'Technology': ['tech', 'electronic', 'upbeat', 'modern', 'driving'],
+    'Physics': ['physics', 'mysterious', 'wonder', 'curious', 'cinematic'], 'Math': ['math', 'curious', 'thoughtful', 'mystery'],
+    'Biology': ['biology', 'discovery', 'nature', 'adventurous', 'uplifting'], 'Earth & Climate': ['climate', 'dramatic', 'serious', 'intense'],
+    'Health & Mind': ['mind', 'health', 'calm', 'reflective', 'hopeful'],
 }
+CALM_OK = {'Health & Mind'}  # the only niche where a slow track is the better fit
 
 
 def library():
@@ -122,7 +123,10 @@ def pick_from_library(moods, category, recent=()):
     for t in library():
         if t.get('id') in recent or t.get('license') not in LICENSES: continue
         tags = set(t.get('moods') or [])
-        scored.append((3 * len(want & tags) + len(set(CATEGORY_TAGS.get(category, [])) & tags), t.get('energy', 2), t))
+        fit = 3 * len(want & tags) + len(set(CATEGORY_TAGS.get(category, [])) & tags)
+        energy = t.get('energy', 2)
+        bonus = 0 if category in CALM_OK else 2 * (energy - 2)  # a 12-second reel needs momentum
+        scored.append((fit + bonus if fit else 0, energy, t))
     scored.sort(key=lambda x: (-x[0], -x[1]))
     return [t for score, _, t in scored if score > 0][:3]
 
@@ -196,12 +200,13 @@ def synth(path, seconds):
 
 def mix(video, audio, seconds, out, start=0.0):
     """Lay the track under the reel from `start` seconds: looped/trimmed to length, loudness-normalised,
-    quick fade in (the reel opens on the music) and a gentle fade out, AAC 44.1 kHz stereo."""
+    near-instant fade in (the reel opens on the music, at Instagram's -14 LUFS) and a short fade out
+    that fits a 10-16 s reel, AAC 44.1 kHz stereo."""
     import subprocess
-    fade_out = max(0.0, seconds - 2.5)
+    fade = min(1.2, seconds / 6); fade_out = max(0.0, seconds - fade)
     seek = ['-ss', f'{start:.1f}'] if start else []
     subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', str(video), *seek, '-stream_loop', '-1', '-i', str(audio),
-                    '-filter_complex', f'[1:a]loudnorm=I=-18:TP=-2:LRA=11,afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out:.2f}:d=2.5[a]',
+                    '-filter_complex', f'[1:a]loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.15,afade=t=out:st={fade_out:.2f}:d={fade:.2f}[a]',
                     '-map', '0:v', '-map', '[a]', '-t', f'{seconds:.2f}', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k',
                     '-ar', '44100', '-ac', '2',  # Instagram: max 48 kHz, stereo
                     '-movflags', '+faststart', str(out)], check=True)

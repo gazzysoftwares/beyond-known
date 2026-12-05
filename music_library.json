@@ -379,5 +379,443 @@
    "calm"
   ],
   "energy": 1
+ },
+ {
+  "id": "stormfront",
+  "title": "Stormfront",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Stormfront_%28ISRC_USUAN1200043%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/6/6a/Stormfront_%28ISRC_USUAN1200043%29.mp3",
+  "duration": 334,
+  "moods": [
+   "dramatic",
+   "intense",
+   "cinematic",
+   "climate",
+   "epic"
+  ],
+  "energy": 3
+ },
+ {
+  "id": "clash-defiant",
+  "title": "Clash Defiant",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Clash_Defiant_%28ISRC_USUAN1600003%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/2/20/Clash_Defiant_%28ISRC_USUAN1600003%29.mp3",
+  "duration": 376,
+  "moods": [
+   "epic",
+   "cinematic",
+   "dramatic",
+   "breakthrough",
+   "space",
+   "grand"
+  ],
+  "energy": 3
+ },
+ {
+  "id": "future-gladiator",
+  "title": "Future Gladiator",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Future_Gladiator_%28ISRC_USUAN1200051%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/5/59/Future_Gladiator_%28ISRC_USUAN1200051%29.mp3",
+  "duration": 217,
+  "moods": [
+   "epic",
+   "electronic",
+   "futuristic",
+   "ai",
+   "driving"
+  ],
+  "energy": 3
+ },
+ {
+  "id": "volatile-reaction",
+  "title": "Volatile Reaction",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Volatile_Reaction_%28ISRC_USUAN1400039%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/8/8c/Volatile_Reaction_%28ISRC_USUAN1400039%29.mp3",
+  "duration": 165,
+  "moods": [
+   "driving",
+   "electronic",
+   "intense",
+   "tech",
+   "cyber"
+  ],
+  "energy": 3
+ },
+ {
+  "id": "cyborg-ninja",
+  "title": "Cyborg Ninja",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Cyborg_Ninja_%28ISRC_USUAN1600008%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/1/17/Cyborg_Ninja_%28ISRC_USUAN1600008%29.mp3",
+  "duration": 180,
+  "moods": [
+   "electronic",
+   "driving",
+   "ai",
+   "cyber",
+   "futuristic"
+  ],
+  "energy": 3
+ },
+ {
+  "id": "voltaic",
+  "title": "Voltaic",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Voltaic_%28ISRC_USUAN1600056%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/3/37/Voltaic_%28ISRC_USUAN1600056%29.mp3",
+  "duration": 196,
+  "moods": [
+   "electronic",
+   "driving",
+   "tech",
+   "ai",
+   "modern"
+  ],
+  "energy": 3
+ },
+ {
+  "id": "industrial-cinematic",
+  "title": "Industrial Cinematic",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Industrial_Cinematic_%28ISRC_USUAN1600047%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/0/00/Industrial_Cinematic_%28ISRC_USUAN1600047%29.mp3",
+  "duration": 244,
+  "moods": [
+   "industrial",
+   "dark",
+   "cyber",
+   "tense",
+   "cinematic"
+  ],
+  "energy": 3
+ },
+ {
+  "id": "exhilarate",
+  "title": "Exhilarate",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Exhilarate_%28ISRC_USUAN1300028%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/5/55/Exhilarate_%28ISRC_USUAN1300028%29.mp3",
+  "duration": 145,
+  "moods": [
+   "energetic",
+   "upbeat",
+   "positive",
+   "tech",
+   "fun"
+  ],
+  "energy": 3
+ },
+ {
+  "id": "edm-detection-mode",
+  "title": "EDM Detection Mode",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:EDM_Detection_Mode_%28ISRC_USUAN1500026%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/9/94/EDM_Detection_Mode_%28ISRC_USUAN1500026%29.mp3",
+  "duration": 366,
+  "moods": [
+   "electronic",
+   "upbeat",
+   "energetic",
+   "tech",
+   "modern"
+  ],
+  "energy": 3
+ },
+ {
+  "id": "bit-shift",
+  "title": "Bit Shift",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Bit_Shift_%28ISRC_USUAN1600045%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/f/fc/Bit_Shift_%28ISRC_USUAN1600045%29.mp3",
+  "duration": 192,
+  "moods": [
+   "electronic",
+   "retro",
+   "tech",
+   "fun",
+   "ai"
+  ],
+  "energy": 3
+ },
+ {
+  "id": "digital-lemonade",
+  "title": "Digital Lemonade",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Digital_Lemonade_%28ISRC_USUAN1700010%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/a/a5/Digital_Lemonade_%28ISRC_USUAN1700010%29.mp3",
+  "duration": 180,
+  "moods": [
+   "upbeat",
+   "electronic",
+   "positive",
+   "tech",
+   "modern"
+  ],
+  "energy": 3
+ },
+ {
+  "id": "pamgaea",
+  "title": "Pamgaea",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Pamgaea_%28ISRC_USUAN1300036%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/c/ce/Pamgaea_%28ISRC_USUAN1300036%29.mp3",
+  "duration": 169,
+  "moods": [
+   "driving",
+   "adventurous",
+   "discovery",
+   "nature",
+   "biology"
+  ],
+  "energy": 3
+ },
+ {
+  "id": "heroic-age",
+  "title": "Heroic Age",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Heroic_Age_%28ISRC_USUAN1100848%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/4/44/Heroic_Age_%28ISRC_USUAN1100848%29.mp3",
+  "duration": 97,
+  "moods": [
+   "epic",
+   "heroic",
+   "cinematic",
+   "space",
+   "grand"
+  ],
+  "energy": 3
+ },
+ {
+  "id": "interloper",
+  "title": "Interloper",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Interloper_%28ISRC_USUAN1100401%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/b/bd/Interloper_%28ISRC_USUAN1100401%29.mp3",
+  "duration": 263,
+  "moods": [
+   "dark",
+   "tense",
+   "suspense",
+   "mystery",
+   "cyber"
+  ],
+  "energy": 2
+ },
+ {
+  "id": "inspired",
+  "title": "Inspired",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Inspired_%28ISRC_USUAN1600022%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/a/a1/Inspired_%28ISRC_USUAN1600022%29.mp3",
+  "duration": 286,
+  "moods": [
+   "inspiring",
+   "uplifting",
+   "hopeful",
+   "breakthrough",
+   "discovery"
+  ],
+  "energy": 2
+ },
+ {
+  "id": "ouroboros",
+  "title": "Ouroboros",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Ouroboros_%28ISRC_USUAN1400007%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/6/69/Ouroboros_%28ISRC_USUAN1400007%29.mp3",
+  "duration": 161,
+  "moods": [
+   "mysterious",
+   "ambient",
+   "electronic",
+   "physics",
+   "wonder"
+  ],
+  "energy": 2
+ },
+ {
+  "id": "crypto",
+  "title": "Crypto",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Crypto_%28ISRC_USUAN1600013%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/1/16/Crypto_%28ISRC_USUAN1600013%29.mp3",
+  "duration": 204,
+  "moods": [
+   "dark",
+   "electronic",
+   "cyber",
+   "mystery",
+   "tense"
+  ],
+  "energy": 2
+ },
+ {
+  "id": "blip-stream",
+  "title": "Blip Stream",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Blip_Stream_%28ISRC_USUAN1500056%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/9/9a/Blip_Stream_%28ISRC_USUAN1500056%29.mp3",
+  "duration": 285,
+  "moods": [
+   "electronic",
+   "curious",
+   "light",
+   "tech",
+   "modern"
+  ],
+  "energy": 2
+ },
+ {
+  "id": "cipher",
+  "title": "Cipher",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Cipher_%28ISRC_USUAN1100844%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/f/f4/Cipher_%28ISRC_USUAN1100844%29.mp3",
+  "duration": 231,
+  "moods": [
+   "dark",
+   "electronic",
+   "mystery",
+   "cyber",
+   "suspense"
+  ],
+  "energy": 2
+ },
+ {
+  "id": "hyperfun",
+  "title": "Hyperfun",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Hyperfun_%28ISRC_USUAN1400038%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/0/04/Hyperfun_%28ISRC_USUAN1400038%29.mp3",
+  "duration": 233,
+  "moods": [
+   "upbeat",
+   "fun",
+   "quirky",
+   "positive",
+   "curious"
+  ],
+  "energy": 2
+ },
+ {
+  "id": "investigations",
+  "title": "Investigations",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Investigations_%28ISRC_USUAN1100646%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/8/83/Investigations_%28ISRC_USUAN1100646%29.mp3",
+  "duration": 93,
+  "moods": [
+   "mystery",
+   "curious",
+   "suspense",
+   "physics",
+   "thoughtful"
+  ],
+  "energy": 2
+ },
+ {
+  "id": "epic-unease",
+  "title": "Epic Unease",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Epic_Unease_%28ISRC_USUAN1100406%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/6/66/Epic_Unease_%28ISRC_USUAN1100406%29.mp3",
+  "duration": 37,
+  "moods": [
+   "tense",
+   "cinematic",
+   "suspense",
+   "dramatic",
+   "serious"
+  ],
+  "energy": 2
+ },
+ {
+  "id": "lightless-dawn",
+  "title": "Lightless Dawn",
+  "artist": "Kevin MacLeod",
+  "license": "by",
+  "license_version": "3.0",
+  "license_url": "https://creativecommons.org/licenses/by/3.0/",
+  "landing": "https://commons.wikimedia.org/wiki/File:Lightless_Dawn_%28ISRC_USUAN1100655%29.mp3",
+  "url": "https://upload.wikimedia.org/wikipedia/commons/5/5b/Lightless_Dawn_%28ISRC_USUAN1100655%29.mp3",
+  "duration": 380,
+  "moods": [
+   "dark",
+   "serious",
+   "climate",
+   "reflective",
+   "tense"
+  ],
+  "energy": 2
  }
 ]

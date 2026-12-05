@@ -438,7 +438,7 @@ def recent_tracks():
 
 def remember_track(track_id):
     if not track_id or not RUN.get('store'): return
-    try: RUN['store'].set_setting('music_recent',json.dumps(([track_id]+[t for t in recent_tracks() if t!=track_id])[:limit('MUSIC_NO_REPEAT',6)]))
+    try: RUN['store'].set_setting('music_recent',json.dumps(([track_id]+[t for t in recent_tracks() if t!=track_id])[:limit('MUSIC_NO_REPEAT',12)]))
     except Exception as e: LOG.warning('Could not save music history (%s)',type(e).__name__)
 
 def pin_post(st, message_id):
