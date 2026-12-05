@@ -54,6 +54,12 @@ class Tests(unittest.TestCase):
     def test_caption_invites_a_send_or_save(self):
         cap=main.caption({'topic':'T','headline':'H','caption':'C','sources':[],'hashtags':['#Science']})
         self.assertTrue(any(line in cap for line in main.SHARE_LINES))
+    def test_insights_survive_one_unsupported_metric(self):
+        def fake(method,path,params):
+            if ',' in params['metric'] or params['metric']=='views': raise RuntimeError('Instagram HTTP 400 (code 100: metric not supported)')
+            return {'data':[{'name':params['metric'],'values':[{'value':7}]}]}
+        with patch.dict('os.environ',{'IG_INSIGHT_METRICS':'reach,views,shares'}), patch.object(main,'ig',side_effect=fake):
+            self.assertEqual(main.insights('123'),{'reach':7,'shares':7})
     def test_quiet_hours(self):
         at=lambda h: main.dt.datetime(2026,12,5,h,30)
         with patch.dict('os.environ',{'QUIET_HOURS':'23-8'}):

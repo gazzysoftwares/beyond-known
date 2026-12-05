@@ -605,7 +605,11 @@ def ig(method,path,params):
     ver=env('IG_API_VERSION');token=RUN.get('ig_token') or env('IG_ACCESS_TOKEN')
     if not re.fullmatch(r'v\d+\.\d+',ver) or not token: raise RuntimeError('Configure Instagram API version and access token')
     r=requests.request(method,f'https://{ig_host(token)}/{ver}/{path}',headers={'Authorization':'Bearer '+token},timeout=40,**({'params':params} if method=='GET' else {'data':params}))
-    if not r.ok: raise RuntimeError(f'Instagram HTTP {r.status_code}; inspect Meta app permissions and media settings')
+    if not r.ok:
+        try: err=r.json().get('error') or {}
+        except ValueError: err={}
+        detail=re.sub(r"[^\w .,:;()'/-]","",str(err.get('message') or ''))[:160]  # Meta's reason, never the token
+        raise RuntimeError(f'Instagram HTTP {r.status_code}'+(f" (code {err.get('code')}: {detail})" if detail else '')+'; inspect Meta app permissions and media settings')
     return r.json()
 
 def wait_container(cid):
@@ -713,6 +717,20 @@ def performance(st):
     LOG.info('Performance over %s posts: %s; viral niches: %s',len(posts),', '.join(f"{n['category']} x{n['lift']}" for n in niches),hot or 'none')
     return {'niches':niches,'viral_niches':hot,'top_posts':[{'topic':p['topic'],'category':p['category'],'lift':round(p['score']/avg,2)} for p in top]}
 
+def insights(mid):
+    """Instagram insights for one post. Meta rejects the whole request when one metric doesn't apply
+    to the media type, so on failure each metric is asked for alone and the ones that work are kept."""
+    names=[m for m in env('IG_INSIGHT_METRICS','reach,likes,comments,saved,shares,views,total_interactions').split(',') if m.strip()]
+    read=lambda resp:{m['name']:(m.get('values') or [{}])[0].get('value') for m in resp.get('data',[])}
+    try: return read(ig('GET',mid+'/insights',{'metric':','.join(names)}))
+    except RuntimeError as e: LOG.info('Insights for %s in one request failed (%s); asking per metric',mid,e)
+    out={};last=None
+    for name in names:
+        try: out.update(read(ig('GET',mid+'/insights',{'metric':name})))
+        except RuntimeError as e: last=e
+    if not out and last: LOG.warning('No insights for %s: %s',mid,last)
+    return out
+
 def collect_analytics(st):
     days=limit('ANALYTICS_DAYS',7)
     if days<=0 or not ig_configured(): return
@@ -721,8 +739,8 @@ def collect_analytics(st):
         mid=job.get('media') or ''
         if not mid.isdigit(): continue
         try:
-            try: metrics={m['name']:(m.get('values') or [{}])[0].get('value') for m in ig('GET',mid+'/insights',{'metric':env('IG_INSIGHT_METRICS','reach,likes,comments,saved,shares,views')}).get('data',[])}
-            except RuntimeError: metrics=ig('GET',mid,{'fields':'like_count,comments_count'})
+            metrics=insights(mid)
+            if not metrics: metrics=ig('GET',mid,{'fields':'like_count,comments_count'})
             st.upsert_analytics(mid,str(job['day']),metrics)
         except Exception as e: LOG.warning('Analytics for %s unavailable (%s)',mid,e)
 
