@@ -194,7 +194,7 @@ def hook_text(p):
     if '**' in hook: return hook
     marked = {w.lower().strip('.,:;!?') for w, hl in tokens((p.get('slides') or [{}])[0].get('heading', '')) if hl}
     out = [f'**{w}**' if w.lower().strip('.,:;!?') in marked else w for w, _ in tokens(hook)]
-    if not marked:  # nothing marked anywhere: highlight the last two words, where the payoff usually sits
+    if not any(o.startswith('**') for o in out):  # nothing to borrow: highlight the last two words, where the payoff usually sits
         out = [w for w, _ in tokens(hook)]
         if len(out) >= 3: out[-2:] = ['**' + ' '.join(out[-2:]) + '**']
     return ' '.join(out)

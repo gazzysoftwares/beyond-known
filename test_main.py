@@ -60,6 +60,25 @@ class Tests(unittest.TestCase):
             return {'data':[{'name':params['metric'],'values':[{'value':7}]}]}
         with patch.dict('os.environ',{'IG_INSIGHT_METRICS':'reach,views,shares'}), patch.object(main,'ig',side_effect=fake):
             self.assertEqual(main.insights('123'),{'reach':7,'shares':7})
+    def test_repeat_topics_are_caught_but_similar_niches_are_not(self):
+        with self.assertRaises(ValueError): main.check_repeat({'topic':'DoorDash data breach via AI tools','headline':''},['DoorDash AI Data Breach'])
+        main.check_repeat({'topic':'Ticketmaster data breach','headline':''},['DoorDash AI Data Breach'])  # different company: fine
+    def test_label_headings_are_rejected_and_full_highlights_dropped(self):
+        ev=[{'url':'https://example.org/a'},{'url':'https://example.net/b'}]
+        base={'topic':'Fixture','category':'Science','brand_fit':100,'caption':'Test','hashtags':['#Science'],'evidence_ids':[0,1]}
+        with self.assertRaises(ValueError): main.validate(dict(base,slides=[{'heading':'**What happened**','body':'x'}]*5),ev)
+        p=main.validate(dict(base,slides=[{'heading':'**Your address leaked**','body':'x'}]*5),ev)
+        self.assertEqual(p['slides'][0]['heading'],'Your address leaked')
+        self.assertIn('**',main.design.hook_text({'hook':'Hackers stole DoorDash data','slides':p['slides']}))  # cover still gets a marker
+    def test_fact_check_rejection_gets_one_rewrite(self):
+        ev=[{'url':'https://example.org/a','text':'Eagles hunted baboons'},{'url':'https://example.net/b','text':'Eagles hunted baboons too'}]
+        draft={'topic':'Eagles hunted baboons','category':'Biology','brand_fit':95,'caption':'C','hashtags':['#Science'],'evidence_ids':[0,1],
+               'slides':[{'heading':'Giant **eagles** hunted baboons','body':'b'}]+[{'heading':f'Heading {i}','body':'b'} for i in range(4)]}
+        fixed=dict(draft,slides=[{'heading':'**Eagles** hunted baboons','body':'b'}]+draft['slides'][1:])
+        replies=[draft,{'approved':False,'reason':'"giant" is not in the excerpts'},fixed,{'approved':True,'reason':'ok'}]
+        with patch.object(main,'ai',side_effect=lambda *a,**k: json_copy(replies.pop(0))), patch.object(main,'channels',return_value=['x']):
+            p=main.editorial([],ev,[])
+        self.assertEqual(p['slides'][0]['heading'],'**Eagles** hunted baboons');self.assertEqual(replies,[])
     def test_quiet_hours(self):
         at=lambda h: main.dt.datetime(2026,12,5,h,30)
         with patch.dict('os.environ',{'QUIET_HOURS':'23-8'}):
