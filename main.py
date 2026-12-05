@@ -1126,6 +1126,10 @@ def daily(force_format=None):
                 cleanup_media(st,host,older_than=state_store.utcnow()-dt.timedelta(hours=limit('MEDIA_RETENTION_HOURS',24)),keep_days=pending)
             except Exception as e: LOG.warning('Stale media cleanup failed: %s',e)
         if publish_approved(st,host,run_id,now().date().isoformat()): outcome='published'
+        if quiet_hours() and not env('RUN_DAY'):  # a late-started run must not send a review message at 3 AM
+            LOG.info('Quiet hours (%s, %s); no new draft now, the next daytime run makes it',env('QUIET_HOURS','23-8'),now().strftime('%H:%M %Z'))
+            if outcome!='published': outcome='skipped'
+            return
         claim=st.claim(day,run_id,limit('LEASE_MINUTES',30)*60,limit('MAX_ATTEMPTS_PER_DAY',2))
         if not claim.get('claimed'):
             LOG.info('Day %s already %s (attempt %s); no new draft',day,claim.get('status'),claim.get('attempts'))
