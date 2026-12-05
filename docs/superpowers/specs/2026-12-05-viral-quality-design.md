@@ -58,7 +58,7 @@ non-followers. Saves matter for carousels. Captions are searchable, so keywords 
 - The workflow uses sparse checkout, so `fonts/` must be listed in it.
 - Stored drafts lack the new fields, so every new field has a fallback.
 - The Groq fallback has a small token budget.
-- No new AI calls per run.
+- AI calls stay inside the daily request guard. A fact-check rejection adds one rewrite and one re-check, so up to 2 extra calls.
 
 ## Builder's calls
 

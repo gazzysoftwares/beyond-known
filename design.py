@@ -311,7 +311,7 @@ def beats(p):
     """The reel's on-screen script: the writer's beats, else the hook + slide headings."""
     b = [x for x in (p.get('reel_beats') or []) if isinstance(x, str) and plain(x).strip()]
     if len(b) < 3: b = [''] + [s.get('heading', '') for s in (p.get('slides') or [])[1:4]]
-    return ([hook_text(p)] + b[1:])[:6]  # beat 1 is always the cover's hook, so the reel and its thumbnail match
+    return ([hook_text(p)] + b[1:])[:5]  # hook + up to 4 beats + end card stays under ~16 s  # beat 1 is always the cover's hook, so the reel and its thumbnail match
 
 
 def beat_seconds(text, first=False):

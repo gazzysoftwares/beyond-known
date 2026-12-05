@@ -63,6 +63,9 @@ class Tests(unittest.TestCase):
     def test_repeat_topics_are_caught_but_similar_niches_are_not(self):
         with self.assertRaises(ValueError): main.check_repeat({'topic':'DoorDash data breach via AI tools','headline':''},['DoorDash AI Data Breach'])
         main.check_repeat({'topic':'Ticketmaster data breach','headline':''},['DoorDash AI Data Breach'])  # different company: fine
+        old=['A','B','C','D','Webb spots water on distant exoplanet']
+        main.check_repeat({'topic':'Webb spots water vapour on another exoplanet','headline':''},old)  # same subject, but 5 posts ago: fine
+        with self.assertRaises(ValueError): main.check_repeat({'topic':'Webb spots water vapour on another exoplanet','headline':''},old[-1:])
     def test_label_headings_are_rejected_and_full_highlights_dropped(self):
         ev=[{'url':'https://example.org/a'},{'url':'https://example.net/b'}]
         base={'topic':'Fixture','category':'Science','brand_fit':100,'caption':'Test','hashtags':['#Science'],'evidence_ids':[0,1]}
