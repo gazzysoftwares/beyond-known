@@ -110,6 +110,8 @@ jobs:
             music.py
             credits.py
             music_library.json
+            design.py
+            fonts/
             editorial.md
             requirements.txt
           sparse-checkout-cone-mode: false

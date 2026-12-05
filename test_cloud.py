@@ -468,7 +468,7 @@ class MusicTests(unittest.TestCase):
             probe = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_type:format=duration', '-of', 'json', str(video)], capture_output=True, text=True).stdout
             info = json.loads(probe)
             self.assertIn('audio', [x['codec_type'] for x in info['streams']])  # 2 s tone looped under a 4 s scene
-            self.assertAlmostEqual(float(info['format']['duration']), main.slide_seconds(p['slides'][0]), delta=0.3)
+            self.assertAlmostEqual(float(info['format']['duration']), main.design.reel_seconds(p), delta=0.3)
         self.assertEqual(p['music']['credit'], '"Tone" by Tester, CC0')
         self.assertIn('Music: "Tone" by Tester, CC0', main.caption(dict(p, caption='C', sources=[], hashtags=['#Space'])))
 
@@ -787,7 +787,7 @@ class ImageTests(unittest.TestCase):
         p = dict(json.loads(json.dumps(PACKAGE)), image={'credit': '"Spiral galaxy" by NASA, CC0', 'license_url': 'https://creativecommons.org/publicdomain/zero/1.0/'})
         with tempfile.TemporaryDirectory() as d:
             paths = main.render(p, Path(d), 'carousel', PILImage.new('RGB', (1600, 1200), '#3355aa'))
-            self.assertEqual(len(paths), len(p['slides']))
+            self.assertEqual(len(paths), len(p['slides']) + 1)  # + the share/save end slide
             first = PILImage.open(paths[0]); self.assertNotEqual(first.getpixel((540, 200)), PILImage.open(paths[1]).getpixel((540, 200)))
         self.assertIn('Photo: "Spiral galaxy" by NASA, CC0', main.caption(dict(p, sources=[{'url': 'https://a.example'}])))
 

@@ -2,7 +2,8 @@ import unittest, tempfile
 from pathlib import Path
 from unittest.mock import patch
 import os; os.environ['BK_NO_DOTENV']='1'
-import main
+import main, json
+def json_copy(x): return json.loads(json.dumps(x))
 class Tests(unittest.TestCase):
     def test_channels(self):
         with patch.dict('os.environ',{'PRIMARY_CHANNEL':'@scihubAI','TELEGRAM_CHANNELS':'@sciencedigest,@SciHubAI'}):
@@ -33,6 +34,26 @@ class Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             paths=main.render(p,Path(d),'carousel')
             with main.Image.open(paths[0]) as im: self.assertEqual(im.size,(1080,1350))
+    def test_highlight_marks(self):
+        self.assertEqual(main.design.tokens('An **AI** broke **in now**'),[('An',False),('AI',True),('broke',False),('in',True),('now',True)])
+        self.assertEqual(main.unmark('An **AI** broke'),'An AI broke')
+        p={'hook':'An AI broke into DoorDash','slides':[{'heading':'An **AI** attack','body':'x'}]}
+        self.assertEqual(main.design.hook_text(p),'An **AI** broke into DoorDash')  # borrows slide 1's highlight
+    def test_reel_timeline_is_short_and_hook_first(self):
+        p={'hook':'An **AI** broke into DoorDash','reel_beats':['An **AI** broke into DoorDash','It took names and **addresses**','Passwords stayed **safe**','Scammers now know **where you live**'],'slides':[]}
+        tl=main.design.timeline(p)
+        self.assertEqual(tl[0][0],p['reel_beats'][0]);self.assertIsNone(tl[-1][0])  # hook first, end card last
+        self.assertTrue(8<=main.design.reel_seconds(p)<=16)
+    def test_validate_keeps_new_fields_and_falls_back(self):
+        ev=[{'url':'https://example.org/a'},{'url':'https://example.net/b'}]
+        base={'topic':'Fixture','category':'Science','brand_fit':100,'caption':'Test','slides':[{'heading':'A **big** heading','body':'Some **text**'}]*5,'hashtags':['#Science'],'evidence_ids':[0,1]}
+        p=main.validate(dict(base,hook='A big hook',reel_beats=['One **two**','Three four','Five six'],share_score=90),ev)
+        self.assertEqual(p['reel_beats'][0],'One **two**');self.assertEqual(p['share_score'],90);self.assertEqual(p['slides'][0]['body'],'Some text')
+        q=main.validate(json_copy(base),ev)  # an older draft without the new fields
+        self.assertEqual(q['hook'],'A big heading');self.assertEqual(q['reel_beats'],[]);self.assertIsNone(q['share_score'])
+    def test_caption_invites_a_send_or_save(self):
+        cap=main.caption({'topic':'T','headline':'H','caption':'C','sources':[],'hashtags':['#Science']})
+        self.assertTrue(any(line in cap for line in main.SHARE_LINES))
     def test_quiet_hours(self):
         at=lambda h: main.dt.datetime(2026,12,5,h,30)
         with patch.dict('os.environ',{'QUIET_HOURS':'23-8'}):
