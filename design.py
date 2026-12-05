@@ -52,7 +52,10 @@ def tokens(text):
     out = []
     for part in re.split(r'(\*\*.+?\*\*)', str(text or '')):
         hl = part.startswith('**') and part.endswith('**') and len(part) > 4
-        for w in part.strip('*').split() if hl else part.replace('**', '').split():
+        part = part.strip('*') if hl else part.replace('**', '')
+        if not hl and out and part[:1] and not part[:1].isspace():  # "**size**." keeps its full stop on the same line
+            glue = re.match(r'[^\s]+', part).group(0); out[-1] = (out[-1][0] + glue, out[-1][1]); part = part[len(glue):]
+        for w in part.split():
             out.append((w, hl))
     return out
 
@@ -307,9 +310,8 @@ END_CARD = 1.4        # seconds
 def beats(p):
     """The reel's on-screen script: the writer's beats, else the hook + slide headings."""
     b = [x for x in (p.get('reel_beats') or []) if isinstance(x, str) and plain(x).strip()]
-    if len(b) < 3:
-        b = [hook_text(p)] + [s.get('heading', '') for s in (p.get('slides') or [])[1:4]]
-    return b[:6]
+    if len(b) < 3: b = [''] + [s.get('heading', '') for s in (p.get('slides') or [])[1:4]]
+    return ([hook_text(p)] + b[1:])[:6]  # beat 1 is always the cover's hook, so the reel and its thumbnail match
 
 
 def beat_seconds(text, first=False):
