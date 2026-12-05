@@ -35,6 +35,19 @@ def _env(name, default=''): return (os.getenv(name) or default).strip()
 def handle(): return _env('INSTAGRAM_HANDLE', '@the.beyond.known')
 
 
+WATERMARK_ALPHA = 90  # out of 255: the handle reads on a screenshot but never competes with the story
+
+
+def watermark(im, xy, size, anchor):
+    """Draw the handle faintly. Works on RGB slides by compositing a transparent layer."""
+    if im.mode == 'RGBA':
+        ImageDraw.Draw(im).text(xy, handle(), font=font(size, 'mono'), fill=(244, 245, 240, WATERMARK_ALPHA), anchor=anchor); return im
+    layer = Image.new('RGBA', im.size, (0, 0, 0, 0))
+    ImageDraw.Draw(layer).text(xy, handle(), font=font(size, 'mono'), fill=(244, 245, 240, WATERMARK_ALPHA), anchor=anchor)
+    im.paste(layer, (0, 0), layer)
+    return im
+
+
 @functools.lru_cache(maxsize=256)
 def font(size, face='body'):
     for name in FACES[face]:
@@ -220,7 +233,7 @@ def cover_slide(p, n, photo, path):
     d = ImageDraw.Draw(im)
     cr = credit_line(p)
     if cr: d.text((w - M, 82), cr, font=font(16, 'mono'), fill=MUTED, anchor='ra')
-    d.text((M, h - 78), handle(), font=font(24, 'mono'), fill=IVORY, anchor='lm')
+    watermark(im, (M, h - 78), 22, 'lm')
     f = font(24, 'mono'); t = 'SWIPE  →'; tw = d.textlength(t, font=f)
     d.rounded_rectangle((w - M - tw - 44, h - 104, w - M, h - 52), radius=26, outline=LIME, width=3)
     d.text((w - M - 22 - tw, h - 78), t, font=f, fill=LIME, anchor='lm')
@@ -242,7 +255,7 @@ def inner_slide(p, s, i, n, photo, path):
     d.rectangle((M, y + 40, M + 84, y + 49), fill=LIME)
     rich(im, body, M, y + 92, w - 2 * M - 10, 420, 'body', 52, 30, color=SOFT, leading=1.32, shadow=photo is not None)
     dots(im, n, i, M + 7, h - 80)
-    d.text((w - M, h - 80), handle(), font=font(22, 'mono'), fill=MUTED, anchor='rm')
+    watermark(im, (w - M, h - 80), 20, 'rm')
     im.save(path, quality=94, subsampling=0)
 
 
@@ -343,7 +356,7 @@ def _reel_layer(p, k, n, text, words=None):
         size_h = rich(im, text, M, 0, REEL_TEXT_W, 760, 'black', 124 if k == 0 else 100, 58, style='box', leading=1.07, draw=False)[0]
         top = max(REEL_TOP + 220, (REEL_TOP + 120 + REEL_BOTTOM) // 2 - size_h // 2)
         rich(im, text, M, top, REEL_TEXT_W, 760, 'black', 124 if k == 0 else 100, 58, style='box', leading=1.07, shadow=True, words=words)
-    d.text((M, REEL_BOTTOM - 10), handle(), font=font(28, 'mono'), fill=(244, 245, 240, 220))
+    watermark(im, (M, REEL_BOTTOM - 10), 24, 'la')
     return im
 
 
