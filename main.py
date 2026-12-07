@@ -36,6 +36,9 @@ DEFAULT_FEEDS=','.join(['https://www.nasa.gov/news-release/feed/','https://www.t
     # Cybersecurity
     'https://feeds.feedburner.com/TheHackersNews','https://www.bleepingcomputer.com/feed/','https://www.securityweek.com/feed/','https://www.darkreading.com/rss.xml','https://therecord.media/feed'])
 def env(name, default=''): return (os.getenv(name) or default).strip()  # empty == unset (GitHub passes unset vars as '')
+def mask(value):
+    """Hide a credential that is not a GitHub secret (e.g. the renewed Instagram token) in the public run log."""
+    if value and env('GITHUB_ACTIONS')=='true': print(f'::add-mask::{value}',flush=True)
 def enabled(name): return env(name).lower() in ('1','true','yes')
 def now(): return dt.datetime.now(ZoneInfo(env('TIMEZONE','Asia/Kolkata')))
 _FOLDERS={}
@@ -601,7 +604,7 @@ def sync_ig_token(st):
     if data.get('source')!=source:  # first run, or the GitHub secret was replaced: the secret wins
         data={'source':source,'token':secret,'renewed_at':now_utc.isoformat(),'expires_at':(now_utc+dt.timedelta(days=60)).isoformat(),'first_seen':now_utc.isoformat()}
         st.set_setting('ig_token',json.dumps(data))
-    RUN['ig_token']=data['token']
+    RUN['ig_token']=data['token'];mask(data['token'])
     renewed=dt.datetime.fromisoformat(data['renewed_at']);expires=dt.datetime.fromisoformat(data['expires_at'])
     due=now_utc-renewed>=dt.timedelta(days=limit('IG_TOKEN_REFRESH_DAYS',7)) or (now_utc-dt.datetime.fromisoformat(data['first_seen'])>=dt.timedelta(hours=25) and data.get('renewals',0)==0)
     if not due: return
@@ -611,7 +614,7 @@ def sync_ig_token(st):
         if not r.ok or not body.get('access_token'): raise RuntimeError(f'HTTP {r.status_code}')
         data.update(token=body['access_token'],renewed_at=now_utc.isoformat(),renewals=data.get('renewals',0)+1,
                     expires_at=(now_utc+dt.timedelta(seconds=int(body.get('expires_in') or 5184000))).isoformat())
-        st.set_setting('ig_token',json.dumps(data));RUN['ig_token']=data['token']
+        mask(body['access_token']);st.set_setting('ig_token',json.dumps(data));RUN['ig_token']=data['token']
         LOG.info('Instagram token renewed; valid until %s',data['expires_at'][:10])
     except Exception as e:
         left=(expires-now_utc).days

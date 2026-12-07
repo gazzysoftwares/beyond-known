@@ -68,6 +68,7 @@ Repository → Settings → Secrets and variables → Actions.
 | `TELEGRAM_BOT_TOKEN` | your review bot's token from @BotFather (turns on approval before posting) |
 | `TELEGRAM_WEBHOOK_SECRET` | shared with the Edge Function so only Telegram can call it (already set) |
 | `CLOUDINARY_API_SECRET` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | only for those media backends |
+| `TELEGRAM_ADMIN_CHAT_ID` | your Telegram user ID (found by the `telegram-setup` mode); only this account can approve. Kept as a secret so the public logs mask it |
 
 | Variables (plain text) | Example |
 |---|---|
@@ -77,7 +78,6 @@ Repository → Settings → Secrets and variables → Actions.
 | `AI_BASE_URL`, `AI_MODEL` | `https://api.groq.com/openai/v1`, `openai/gpt-oss-120b` (already set; key in the `AI_API_KEY` secret) |
 | `AUTO_PUBLISH` | `false` until you have reviewed several drafts |
 | `IG_USER_ID`, `IG_API_VERSION` | from your Meta app |
-| `TELEGRAM_ADMIN_CHAT_ID` | your Telegram user ID (found by the `telegram-setup` mode); only this account can approve |
 | `TELEGRAM_POST_CHAT_ID` | optional – `@yourchannel` or `-100…` id: approved drafts are also posted to this Telegram channel (the bot must be a channel admin with "Post messages"; `telegram-setup` checks it) |
 | `CONTENT_MODE` | optional – `auto` (default: AI writes; if every AI provider is down or over its limit, a basic card is made instead), `ai` (never fall back), `basic` (never use AI: a "story of the day" card with the headline, a short quote from each of two sites and both links; needs no AI key) |
 | `REQUIRE_APPROVAL`, `REVIEW_HOURS`, `IMAGES` | optional – `true`, `36`, `true` |
@@ -154,7 +154,8 @@ Telegram review is on. In the default `auto` mode they are made only when every 
 2. Store it: `gh secret set TELEGRAM_BOT_TOKEN -R gazzysoftwares/beyond-known` (paste when asked).
 3. Open your new bot and press **Start**.
 4. Run the workflow with `mode: telegram-setup`. The log lists your chat ID; store it:
-   `gh variable set TELEGRAM_ADMIN_CHAT_ID -R gazzysoftwares/beyond-known --body <id>` and
+   `gh secret set TELEGRAM_ADMIN_CHAT_ID -R gazzysoftwares/beyond-known --body <id>` (a secret, so the
+   public run logs mask it; a variable of the same name still works) and
    `npx supabase secrets set TELEGRAM_ADMIN_CHAT_ID=<id> --project-ref zojfhctgxhfeogpnzihk`.
 5. Run `telegram-setup` again: it points the bot at the Edge Function and sends you a test message.
 
@@ -257,3 +258,17 @@ as a local-only option and refuses to start on GitHub Actions.
 
 > GitHub Models was evaluated as a key-free option on 2026-11-29, but `models.github.ai` returned only
 > a placeholder `OK` for every request (including from GitHub-hosted runners), so it is not used.
+
+## Security (public repository)
+
+The repository is public, so GitHub Actions minutes are free, and run logs and artifacts are readable by anyone.
+
+- Keys and tokens live only in Actions **secrets**; never commit them. GitHub masks secret values in logs.
+- Secrets are passed only to the workflow's `Run` step, so checkout, setup and `pip install` (third-party
+  package code) never see them. Actions are pinned to commit SHAs.
+- The Instagram token renewed by the run (stored in `bk_settings`) is masked in logs as soon as it is loaded.
+- Draft artifacts (kept 3 days) hold only the draft's text and media; media URLs use random keys.
+- The database denies the public `anon`/`authenticated` roles everything (RLS on, no policies, privileges
+  revoked); only the secret key can read or write. The review webhook checks Telegram's secret header and
+  the admin's user ID; the scheduler Worker answers only its cron trigger.
+- Secret scanning with push protection is on: GitHub blocks a push that contains a recognised key.

@@ -95,6 +95,12 @@ class Tests(unittest.TestCase):
         f,t=d.fit_line(dr,'Image: '+'Very Long Photographer Name / Agency '*4,500,'mono',22,16)
         self.assertLessEqual(dr.textlength(t,font=f),500);self.assertTrue(t.endswith('…'))
         f,t=d.fit_line(dr,'AI illustration',500,'mono',22,16);self.assertEqual((t,f.size),('AI illustration',22))
+    def test_mask_only_on_github_actions(self):
+        import io, contextlib
+        for gh,expect in (('true','::add-mask::tok123'+chr(10)),('','')):
+            out=io.StringIO()
+            with patch.dict('os.environ',{'GITHUB_ACTIONS':gh}), contextlib.redirect_stdout(out): main.mask('tok123')
+            self.assertEqual(out.getvalue(),expect)
     def test_quiet_hours(self):
         at=lambda h: main.dt.datetime(2026,12,5,h,30)
         with patch.dict('os.environ',{'QUIET_HOURS':'23-8'}):

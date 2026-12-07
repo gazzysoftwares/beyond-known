@@ -3,6 +3,7 @@ import json, os, re, sqlite3, tempfile, time, unittest, unittest.mock
 from pathlib import Path
 from unittest.mock import patch
 import os; os.environ['BK_NO_DOTENV']='1'
+os.environ['QUIET_HOURS']='off'  # these tests simulate runs at the real clock time; night must not skip them
 import main, store, media, music
 
 

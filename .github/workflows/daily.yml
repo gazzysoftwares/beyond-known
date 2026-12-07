@@ -40,17 +40,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
-      # Secrets (Settings -> Secrets and variables -> Actions -> Secrets)
-      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-      AI_API_KEY: ${{ secrets.AI_API_KEY }}
-      IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
-      CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
-      S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
-      S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
-      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-      CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
-      TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+      # Secrets are NOT set here: they are given only to the "Run" step below, so checkout, setup-python,
+      # pip installs (third-party package code) and the artifact upload never see them. The repo is public.
       # Non-secret configuration (… -> Variables). Unset variables fall back to code defaults.
       SUPABASE_URL: ${{ vars.SUPABASE_URL }}
       SUPABASE_BUCKET: ${{ vars.SUPABASE_BUCKET }}
@@ -85,7 +76,6 @@ jobs:
       DB_MAX_BYTES: ${{ vars.DB_MAX_BYTES }}
       RUN_DEADLINE_MINUTES: '16'
       TELEGRAM_FOLDERS: ${{ vars.TELEGRAM_FOLDERS }}
-      TELEGRAM_ADMIN_CHAT_ID: ${{ vars.TELEGRAM_ADMIN_CHAT_ID }}
       TELEGRAM_POST_CHAT_ID: ${{ vars.TELEGRAM_POST_CHAT_ID }}
       REQUIRE_APPROVAL: ${{ vars.REQUIRE_APPROVAL }}
       REVIEW_HOURS: ${{ vars.REVIEW_HOURS }}
@@ -99,7 +89,7 @@ jobs:
       MODE: ${{ github.event_name == 'schedule' && 'run' || inputs.mode }}
       FORMAT: ${{ github.event_name == 'schedule' && 'auto' || inputs.format }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           sparse-checkout: |
             main.py
@@ -116,7 +106,7 @@ jobs:
             requirements.txt
           sparse-checkout-cone-mode: false
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: '3.12'
           cache: pip
@@ -135,6 +125,20 @@ jobs:
           if [ -n "$missing" ]; then sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $missing; fi
 
       - name: Run
+        env:
+          # Secrets (Settings -> Secrets and variables -> Actions -> Secrets). GitHub masks their values in logs.
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          CLOUDINARY_API_SECRET: ${{ secrets.CLOUDINARY_API_SECRET }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          # A secret so the public logs mask it (older setups had it as a variable).
+          TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID || vars.TELEGRAM_ADMIN_CHAT_ID }}
         run: |
           fmt=""; [ "$FORMAT" != "auto" ] && fmt="--format $FORMAT"
           case "$MODE" in
@@ -151,7 +155,7 @@ jobs:
 
       - name: Keep drafts for review (3 days)
         if: always() && (env.MODE == 'run' || env.MODE == 'image-test')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: beyond-known-${{ github.run_id }}
           path: output/
