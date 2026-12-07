@@ -82,6 +82,19 @@ class Tests(unittest.TestCase):
         with patch.object(main,'ai',side_effect=lambda *a,**k: json_copy(replies.pop(0))), patch.object(main,'channels',return_value=['x']):
             p=main.editorial([],ev,[])
         self.assertEqual(p['slides'][0]['heading'],'**Eagles** hunted baboons');self.assertEqual(replies,[])
+    def test_reel_text_stays_in_phone_safe_zone(self):
+        d=main.design
+        long_beat='Scientists found that **ancient giant eagles** hunted young baboons across the African plains'
+        for k,text in [(0,'An **AI** broke into DoorDash'),(1,long_beat),(2,None)]:
+            im=d._reel_layer({'category':'Space & Astronomy'},k,4,text)
+            box=im.crop((0,d.REEL_TOP+80,d.W,d.H_REEL)).getbbox()  # below the progress bar, chip and handle
+            self.assertLessEqual(box[3]+d.REEL_TOP+80,d.REEL_SAFE_BOTTOM+24,text)  # above Instagram's caption
+            self.assertLessEqual(box[2],d.M+d.REEL_TEXT_W+24,text)  # clear of the like/share column (+ soft shadow blur)
+    def test_long_photo_credit_fits_beside_the_chip(self):
+        d=main.design; im=main.Image.new('RGB',(d.W,d.H_POST)); dr=main.ImageDraw.Draw(im)
+        f,t=d.fit_line(dr,'Image: '+'Very Long Photographer Name / Agency '*4,500,'mono',22,16)
+        self.assertLessEqual(dr.textlength(t,font=f),500);self.assertTrue(t.endswith('…'))
+        f,t=d.fit_line(dr,'AI illustration',500,'mono',22,16);self.assertEqual((t,f.size),('AI illustration',22))
     def test_quiet_hours(self):
         at=lambda h: main.dt.datetime(2026,12,5,h,30)
         with patch.dict('os.environ',{'QUIET_HOURS':'23-8'}):

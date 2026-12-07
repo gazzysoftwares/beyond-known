@@ -198,6 +198,15 @@ def dots(im, n, i, x, y):
         if k == i: x += 20  # the current dot is a wider pill
 
 
+def fit_line(d, text, width, face, max_size, min_size):
+    """One line that fits `width`: shrink to min_size, then cut with an ellipsis."""
+    for size in range(max_size, min_size - 1, -1):
+        f = font(size, face)
+        if d.textlength(text, font=f) <= width: return f, text
+    while text and d.textlength(text + '…', font=f) > width: text = text[:-1]
+    return f, text.rstrip() + '…'
+
+
 def credit_line(p):
     img = p.get('image') or {}
     if not img: return ''
@@ -221,7 +230,7 @@ def hook_text(p):
 def cover_slide(p, n, photo, path):
     w, h = W, H_POST
     im = hero(photo, w, h) if photo is not None else art(w, h)
-    chip(im, p.get('category', 'Science'), M, 72)
+    chip_end = chip(im, p.get('category', 'Science'), M, 72)
     s0 = (p.get('slides') or [{}])[0]
     hook = hook_text(p); body = plain(s0.get('body', ''))
     # Bottom-anchored block: measure, then place it so it ends just above the footer.
@@ -232,8 +241,10 @@ def cover_slide(p, n, photo, path):
     if body: rich(im, body, M, y + 34, w - 2 * M - 10, 190, 'body', 40, 28, color=SOFT, leading=1.3, shadow=photo is not None)
     d = ImageDraw.Draw(im)
     cr = credit_line(p)
-    if cr: d.text((w - M, 82), cr, font=font(16, 'mono'), fill=MUTED, anchor='ra')
-    watermark(im, (M, h - 78), 22, 'lm')
+    if cr:  # as large as the space beside the chip allows; long credits shrink, then end in "…"
+        f, cr = fit_line(d, cr, w - M - chip_end - 40, 'mono', 22, 16)
+        d.text((w - M, 84), cr, font=f, fill=MUTED, anchor='ra')
+    watermark(im, (M, h - 78), 26, 'lm')
     f = font(24, 'mono'); t = 'SWIPE  →'; tw = d.textlength(t, font=f)
     d.rounded_rectangle((w - M - tw - 44, h - 104, w - M, h - 52), radius=26, outline=LIME, width=3)
     d.text((w - M - 22 - tw, h - 78), t, font=f, fill=LIME, anchor='lm')
@@ -245,7 +256,7 @@ def inner_slide(p, s, i, n, photo, path):
     im = backdrop(photo, w, h) if photo is not None else art(w, h, seed=i)
     d = ImageDraw.Draw(im)
     d.text((M, 70), f'{i + 1:02d}', font=font(120, 'black'), fill=LIME)
-    d.text((w - M, 112), p.get('category', '').upper(), font=font(22, 'mono'), fill=MUTED, anchor='ra')
+    d.text((w - M, 110), p.get('category', '').upper(), font=font(26, 'mono'), fill=MUTED, anchor='ra')
     # Heading + body as one block, centred in the space between the step number and the footer.
     head, body = s.get('heading', ''), plain(s.get('body', ''))
     hh = rich(im, head, M, 0, w - 2 * M, 430, 'heavy', 92, 50, leading=1.1, draw=False)[0]
@@ -255,7 +266,7 @@ def inner_slide(p, s, i, n, photo, path):
     d.rectangle((M, y + 40, M + 84, y + 49), fill=LIME)
     rich(im, body, M, y + 92, w - 2 * M - 10, 420, 'body', 52, 30, color=SOFT, leading=1.32, shadow=photo is not None)
     dots(im, n, i, M + 7, h - 80)
-    watermark(im, (w - M, h - 80), 20, 'rm')
+    watermark(im, (w - M, h - 80), 26, 'rm')
     im.save(path, quality=94, subsampling=0)
 
 
@@ -295,7 +306,7 @@ def cta_slide(p, n, photo, path):
     rows = [('send', 'Send it to a friend'), ('save', 'Save it for later'), ('follow', f'Follow {handle()}')]
     for kind, label in rows:
         _icon(d, kind, M, y); d.text((M + 80, y + 22), label, font=font(42, 'semi'), fill=IVORY, anchor='lm'); y += 96
-    d.text((M, y + 30), 'One verified story. Every day.', font=font(26, 'mono'), fill=MUTED)
+    d.text((M, y + 30), 'One verified story. Every day.', font=font(30, 'mono'), fill=MUTED)
     dots(im, n, n - 1, M + 7, h - 80)
     im.save(path, quality=94, subsampling=0)
 
@@ -314,9 +325,14 @@ def carousel(p, folder, photo=None):
 
 # ---------------------------------------------------------------- reel (1080 x 1920, 30 fps)
 
+# Phone safe zones (Meta's guidance: keep the top ~14% and bottom ~35% clear, and the right
+# edge free for the like/comment/share column). The profile grid also shows only the middle
+# 3:4 of a reel (y 240-1680), so the hook sits well inside that too.
 REEL_TOP = 250        # Instagram's top bar ends here
-REEL_TEXT_W = 900     # keeps clear of the like/comment/share column on the right
-REEL_BOTTOM = 1540    # caption and buttons cover everything below
+REEL_TEXT_W = 860     # text ends at x=936, clear of the action column (x ~950+)
+REEL_TEXT_TOP = REEL_TOP + 220
+REEL_SAFE_BOTTOM = 1200  # caption, username and buttons cover the screen below this
+REEL_MID = 860        # beats centre here: the eye's resting point on a phone
 END_CARD = 1.4        # seconds
 
 
@@ -350,13 +366,14 @@ def _reel_layer(p, k, n, text, words=None):
         d.rounded_rectangle((x0, REEL_TOP - 40, x0 + seg_w, REEL_TOP - 32), radius=4, fill=LIME + (255,) if j <= k else (255, 255, 255, 90))
     chip(im, p.get('category', 'Science'), M, REEL_TOP + 10, size=26)
     if text is None:  # end card
-        y, _ = rich(im, 'One verified story **every day.**', M, 760, REEL_TEXT_W, 400, 'black', 96, 60, style='box', leading=1.08, shadow=True)
+        y, _ = rich(im, 'One verified story **every day.**', M, 640, REEL_TEXT_W, 360, 'black', 96, 60, style='box', leading=1.08, shadow=True)
         d.text((M, y + 60), 'Follow ' + handle(), font=font(46, 'semi'), fill=LIME)
     else:
-        size_h = rich(im, text, M, 0, REEL_TEXT_W, 760, 'black', 124 if k == 0 else 100, 58, style='box', leading=1.07, draw=False)[0]
-        top = max(REEL_TOP + 220, (REEL_TOP + 120 + REEL_BOTTOM) // 2 - size_h // 2)
-        rich(im, text, M, top, REEL_TEXT_W, 760, 'black', 124 if k == 0 else 100, 58, style='box', leading=1.07, shadow=True, words=words)
-    watermark(im, (M, REEL_BOTTOM - 10), 24, 'la')
+        box_h = REEL_SAFE_BOTTOM - REEL_TEXT_TOP
+        size_h = rich(im, text, M, 0, REEL_TEXT_W, box_h, 'black', 124 if k == 0 else 100, 58, style='box', leading=1.07, draw=False)[0]
+        top = min(max(REEL_TEXT_TOP, REEL_MID - size_h // 2), REEL_SAFE_BOTTOM - size_h)
+        rich(im, text, M, top, REEL_TEXT_W, box_h, 'black', 124 if k == 0 else 100, 58, style='box', leading=1.07, shadow=True, words=words)
+    watermark(im, (W - M, REEL_TOP + 10 + 22), 26, 'rm')
     return im
 
 
