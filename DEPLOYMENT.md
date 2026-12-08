@@ -191,7 +191,7 @@ renewal keeps failing, the bot warns you on Telegram 10 days before expiry.
 - `draft`, `approved`, `rejected`, `expired`, `publishing` and `published` days are never re-claimed.
   `bk_begin_publish` gives one run ownership of an approved draft before it is posted; if posting
   fails before `media_publish`, the draft stays approved and a later run retries. A `failed` day, or a `running`
-  day whose lease expired (job killed by the timeout), gets one more attempt (`MAX_ATTEMPTS_PER_DAY=2`).
+  day whose lease expired (job killed by the timeout), gets up to two more attempts (`MAX_ATTEMPTS_PER_DAY=3`).
 - The Instagram container ID is saved (`status=publishing`) **before** `media_publish`. If the job
   dies there, the next run **reconciles** instead of re-posting. It asks Instagram for the container
   status: `PUBLISHED` → recorded as published; `FINISHED` → published once; `ERROR`/`EXPIRED` →

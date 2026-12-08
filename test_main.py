@@ -101,6 +101,25 @@ class Tests(unittest.TestCase):
             out=io.StringIO()
             with patch.dict('os.environ',{'GITHUB_ACTIONS':gh}), contextlib.redirect_stdout(out): main.mask('tok123')
             self.assertEqual(out.getvalue(),expect)
+    def test_overlong_text_is_trimmed_by_whole_sentences(self):
+        self.assertEqual(main.trim_sentences('One fact here. '+'x'*50+'.',20),'One fact here.')
+        one='y'*200;self.assertEqual(main.trim_sentences(one,100),one)  # one long sentence: left for a rewrite
+        self.assertEqual(main.trim_sentences('A **big** claim. Then **more** words here.',20),'A **big** claim.')
+    def test_all_length_problems_are_reported_together(self):
+        ev=[{'url':'https://example.org/a'},{'url':'https://example.net/b'}]
+        slides=[{'heading':'H'*65,'body':'b'}]+[{'heading':'Heading','body':'z'*140}]+[{'heading':'Heading','body':'b'}]*3
+        p={'topic':'T','category':'Space','brand_fit':90,'caption':'C','summary':'s'*300,'hashtags':['#Space'],'evidence_ids':[0,1],'slides':slides}
+        with self.assertRaises(ValueError) as e: main.validate(p,ev)
+        msg=str(e.exception)
+        for part in ('summary 300/280','slide 1 heading 65/55','slide 2 heading 7/55, body 140/120'): self.assertIn(part,msg)
+    def test_two_rewrites_for_a_stubborn_draft(self):
+        ev=[{'url':'https://example.org/a','text':'Roman telescope images'},{'url':'https://example.net/b','text':'Roman telescope images too'}]
+        ok=[{'heading':f'Heading {i}','body':'b'} for i in range(5)]
+        base={'topic':'Roman telescope first images','category':'Space','brand_fit':92,'caption':'C','hashtags':['#Space'],'evidence_ids':[0,1]}
+        replies=[dict(base,summary='s'*300,slides=ok),dict(base,summary='s',slides=[{'heading':'H'*70,'body':'b'}]+ok[1:]),dict(base,summary='s',slides=ok),{'approved':True,'reason':'ok'}]
+        with patch.object(main,'ai',side_effect=lambda *a,**k: json_copy(replies.pop(0))), patch.object(main,'channels',return_value=['x']):
+            p=main.editorial([],ev,[])
+        self.assertEqual(p['slides'][0]['heading'],'Heading 0');self.assertEqual(replies,[])
     def test_quiet_hours(self):
         at=lambda h: main.dt.datetime(2026,12,5,h,30)
         with patch.dict('os.environ',{'QUIET_HOURS':'23-8'}):

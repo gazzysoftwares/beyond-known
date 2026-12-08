@@ -273,7 +273,7 @@ def ai_call(provider, prompt, data, images=None):
         for name in ranked[:limit('GEMINI_MAX_MODELS',3)]:
             for attempt in range(limit('GEMINI_RETRIES',2)+1):
                 check_deadline('AI request')
-                try: r=requests.post(f'{GEMINI_API}/models/{name}:generateContent',headers={'x-goog-api-key':key},json=body,timeout=max(10,min(limit('GEMINI_TIMEOUT_SECONDS',45),time_left())))
+                try: r=requests.post(f'{GEMINI_API}/models/{name}:generateContent',headers={'x-goog-api-key':key},json=body,timeout=max(10,min(limit('GEMINI_TIMEOUT_SECONDS',90),time_left())))
                 except requests.RequestException as e:
                     last=f'Gemini {name}: {type(e).__name__}';break      # hung/overloaded: next model
                 if r.ok:
@@ -317,8 +317,11 @@ def validate(p, evidence):
         if isinstance(p.get(key),str): p[key]=unmark(p[key])
     if not isinstance(p.get('headline'),str) or not p['headline'].strip(): p['headline']=p.get('topic','')
     if not isinstance(p.get('summary'),str) or not p['summary'].strip(): p['summary']=p.get('caption','')
+    for key,cap in (('summary',280),('caption',600)): p[key]=trim_sentences(p[key],cap)
+    long=[]  # every length problem at once, so one rewrite can fix them all
     for key, limit in [('topic',100),('category',35),('caption',600),('headline',100),('summary',280)]:
-        if not isinstance(p.get(key),str) or not 1<=len(p[key])<=limit: raise ValueError(f'Invalid {key} (max {limit} chars)')
+        if not isinstance(p.get(key),str) or not p[key].strip(): raise ValueError(f'Invalid {key} (max {limit} chars)')
+        if len(unmark(p[key]))>limit: long.append(f'{key} {len(unmark(p[key]))}/{limit} chars')
     e=p.get('emoji');p['emoji']=e.strip()[:4] if isinstance(e,str) and e.strip() and not e.strip().isalnum() else EMOJI.get(p.get('category',''),'🔭')
     q=p.get('question');p['question']=q.strip()[:100] if isinstance(q,str) else ''
     slides=p.get('slides',[])
@@ -327,10 +330,13 @@ def validate(p, evidence):
     if not isinstance(ids,list) or any(not isinstance(i,int) or i<0 or i>=len(evidence) for i in ids): raise ValueError('Unknown evidence')
     if len({domain(evidence[i]['url']) for i in ids})<2: raise ValueError('Need two distinct evidence domains')
     for n,s in enumerate(slides,1):
-        if not isinstance(s,dict) or not isinstance(s.get('heading'),str) or not 1<=len(unmark(s['heading']))<=60 or not isinstance(s.get('body'),str) or not 1<=len(unmark(s['body']))<=130:
-            h,b=(len(unmark(s.get('heading') or '')),len(unmark(s.get('body') or ''))) if isinstance(s,dict) else (0,0)
-            raise ValueError(f'Slide {n} text length invalid (heading {h}/55 chars, body {b}/120 chars)')
-        s['body']=unmark(s['body'])  # highlights are for headings only
+        if not isinstance(s,dict) or not isinstance(s.get('heading'),str) or not unmark(s['heading']).strip() or not isinstance(s.get('body'),str) or not unmark(s['body']).strip():
+            raise ValueError(f'Slide {n} needs a heading and a body')
+        s['body']=trim_sentences(unmark(s['body']),130)
+        h,b=len(unmark(s['heading'])),len(s['body'])
+        if h>60 or b>130: long.append(f'slide {n} heading {h}/55, body {b}/120 chars')
+    if long: raise ValueError('Too long, shorten each of these: '+'; '.join(long))
+    for n,s in enumerate(slides,1):  # highlights are for headings only
         if re.fullmatch(r'\*\*[^*]+\*\*',s['heading'].strip()): s['heading']=unmark(s['heading'])  # all-highlighted = no highlight
         if unmark(s['heading']).replace('’',"'").strip(' .:!?').lower() in LABELS: raise ValueError(f'Slide {n} heading is a section label ("{unmark(s["heading"])}"); headings must state the content itself')
     hook=p.get('hook')  # optional: older drafts and the no-AI card fall back to the first slide's heading
@@ -358,6 +364,16 @@ def validate(p, evidence):
     return p
 
 LABELS={'what happened','why it matters','why it matters to you','surprising detail','the surprising detail',"what's next",'what is next','what is still unknown','still unknown','takeaway','the takeaway','key takeaway','the hook','hook','background','context','the details','details','what to watch','what we know',"what we don't know",'conclusion','summary'}
+
+def trim_sentences(text, limit):
+    """Shorten over-long text by dropping whole trailing sentences (never cutting a sentence, so no
+    claim is changed, only left out). Text that is one long sentence is returned as is for a rewrite."""
+    if not isinstance(text,str) or len(unmark(text))<=limit: return text
+    parts=re.split(r'(?<=[.!?])\s+',text.strip())
+    while len(parts)>1 and len(unmark(' '.join(parts)))>limit: parts.pop()
+    out=' '.join(parts)
+    if out.count('**')%2: out=unmark(out)  # a cut inside a highlight: drop the marks rather than leave one open
+    return out
 
 def unmark(text):
     """Text without the **highlight** marks the writer puts around key words."""
@@ -397,11 +413,15 @@ def editorial(telegram,evidence,history,perf=None):
     FIX=('Fix this draft so it passes the check below. Return the COMPLETE corrected draft with every field (topic, category, brand_fit, slides, caption, hashtags, evidence_ids), keeping every rule of the original task (also keep hook, share_score, reel_beats, question, emoji, image_prompt, image_queries and music_moods): only claims supported by the evidence, slide heading max 55 and body max 120 characters (the ** marks do not count), hook max 60, each reel beat max 48, headline max 90, summary max 240, caption max 500, evidence_ids from at least two different "source" websites covering the same topic. '
          'If the problem is a fact-check finding, rewrite every affected line so it says only what the excerpts say (keep it vivid, drop the unsupported word or claim). If the problem is a repeated topic, pick a different story from the evidence. If that is impossible return {"skip":true,"reason":"brief reason"}.')
     def fix(problem,draft):
-        LOG.warning('Draft rejected (%s); asking the AI to fix it once',str(problem)[:200])  # one extra request, still inside the daily guard
-        out=ai(FIX,{'problem':str(problem),'draft':draft,'evidence':ev(evidence)},small={'problem':str(problem),'draft':draft,'evidence':small_ev})
-        note(out)
-        out=validate(out if not isinstance(out,dict) or out.get('skip') is True else {**draft,**out},evidence)  # keep fields the fix left out
-        check_repeat(out,history);return out
+        for attempt in (1,2):  # up to two rewrites (each one request, still inside the daily guard)
+            LOG.warning('Draft rejected (%s); asking the AI to fix it (rewrite %s of 2)',str(problem)[:300],attempt)
+            out=ai(FIX,{'problem':str(problem),'draft':draft,'evidence':ev(evidence)},small={'problem':str(problem),'draft':draft,'evidence':small_ev})
+            note(out)
+            out=out if not isinstance(out,dict) or out.get('skip') is True else {**draft,**out}  # keep fields the fix left out
+            try: out=validate(out,evidence);check_repeat(out,history);return out
+            except ValueError as e:
+                if attempt==2 or str(e) in ('Editorial skip','Brand fit below threshold'): raise
+                problem,draft=e,out
     try: p=validate(p,evidence);check_repeat(p,history)
     except ValueError as e:
         if str(e) in ('Editorial skip','Brand fit below threshold'): raise
@@ -1086,7 +1106,7 @@ def daily(force_format=None):
             LOG.info('Quiet hours (%s, %s); no new draft now, the next daytime run makes it',env('QUIET_HOURS','23-8'),now().strftime('%H:%M %Z'))
             if outcome!='published': outcome='skipped'
             return
-        claim=st.claim(day,run_id,limit('LEASE_MINUTES',30)*60,limit('MAX_ATTEMPTS_PER_DAY',2))
+        claim=st.claim(day,run_id,limit('LEASE_MINUTES',30)*60,limit('MAX_ATTEMPTS_PER_DAY',3))
         if not claim.get('claimed'):
             LOG.info('Day %s already %s (attempt %s); no new draft',day,claim.get('status'),claim.get('attempts'))
             if outcome!='published': outcome='skipped'
