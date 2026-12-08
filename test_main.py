@@ -26,7 +26,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(len(main.rss_html(xml)),1)
     def test_reject(self):
         with self.assertRaises(ValueError): main.validate({'skip':True},[])
-        p={'topic':'Fixture','category':'Science','brand_fit':100,'caption':'Test','slides':[{'heading':'Heading','body':'Text'}]*5,'hashtags':['#Science'],'evidence_ids':[0,1]}
+        p={'topic':'Fixture','category':'Science','brand_fit':100,'caption':'Test','brief':['How it works: A.','The key number: B.','Still unknown: C.'],'slides':[{'heading':'Heading','body':'Text'}]*5,'hashtags':['#Science'],'evidence_ids':[0,1]}
         with self.assertRaises(ValueError): main.validate(p,[{'url':'https://example.org/a'},{'url':'https://www.example.org/b'}])
         self.assertEqual(main.validate(p,[{'url':'https://example.org/a'},{'url':'https://example.net/b'}]),p)
     def test_render(self):
@@ -46,7 +46,7 @@ class Tests(unittest.TestCase):
         self.assertTrue(8<=main.design.reel_seconds(p)<=16)
     def test_validate_keeps_new_fields_and_falls_back(self):
         ev=[{'url':'https://example.org/a'},{'url':'https://example.net/b'}]
-        base={'topic':'Fixture','category':'Science','brand_fit':100,'caption':'Test','slides':[{'heading':'A **big** heading','body':'Some **text**'}]*5,'hashtags':['#Science'],'evidence_ids':[0,1]}
+        base={'topic':'Fixture','category':'Science','brand_fit':100,'caption':'Test','brief':['How it works: A.','The key number: B.','Still unknown: C.'],'slides':[{'heading':'A **big** heading','body':'Some **text**'}]*5,'hashtags':['#Science'],'evidence_ids':[0,1]}
         p=main.validate(dict(base,hook='A big hook',reel_beats=['One **two**','Three four','Five six'],share_score=90),ev)
         self.assertEqual(p['reel_beats'][0],'One **two**');self.assertEqual(p['share_score'],90);self.assertEqual(p['slides'][0]['body'],'Some text')
         q=main.validate(json_copy(base),ev)  # an older draft without the new fields
@@ -68,14 +68,14 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError): main.check_repeat({'topic':'Webb spots water vapour on another exoplanet','headline':''},old[-1:])
     def test_label_headings_are_rejected_and_full_highlights_dropped(self):
         ev=[{'url':'https://example.org/a'},{'url':'https://example.net/b'}]
-        base={'topic':'Fixture','category':'Science','brand_fit':100,'caption':'Test','hashtags':['#Science'],'evidence_ids':[0,1]}
+        base={'topic':'Fixture','category':'Science','brand_fit':100,'caption':'Test','brief':['How it works: A.','The key number: B.','Still unknown: C.'],'hashtags':['#Science'],'evidence_ids':[0,1]}
         with self.assertRaises(ValueError): main.validate(dict(base,slides=[{'heading':'**What happened**','body':'x'}]*5),ev)
         p=main.validate(dict(base,slides=[{'heading':'**Your address leaked**','body':'x'}]*5),ev)
         self.assertEqual(p['slides'][0]['heading'],'Your address leaked')
         self.assertIn('**',main.design.hook_text({'hook':'Hackers stole DoorDash data','slides':p['slides']}))  # cover still gets a marker
     def test_fact_check_rejection_gets_one_rewrite(self):
         ev=[{'url':'https://example.org/a','text':'Eagles hunted baboons'},{'url':'https://example.net/b','text':'Eagles hunted baboons too'}]
-        draft={'topic':'Eagles hunted baboons','category':'Biology','brand_fit':95,'caption':'C','hashtags':['#Science'],'evidence_ids':[0,1],
+        draft={'topic':'Eagles hunted baboons','category':'Biology','brand_fit':95,'caption':'C','brief':['How it works: A.','The key number: B.','Still unknown: C.'],'hashtags':['#Science'],'evidence_ids':[0,1],
                'slides':[{'heading':'Giant **eagles** hunted baboons','body':'b'}]+[{'heading':f'Heading {i}','body':'b'} for i in range(4)]}
         fixed=dict(draft,slides=[{'heading':'**Eagles** hunted baboons','body':'b'}]+draft['slides'][1:])
         replies=[draft,{'approved':False,'reason':'"giant" is not in the excerpts'},fixed,{'approved':True,'reason':'ok'}]
@@ -105,17 +105,45 @@ class Tests(unittest.TestCase):
         self.assertEqual(main.trim_sentences('One fact here. '+'x'*50+'.',20),'One fact here.')
         one='y'*200;self.assertEqual(main.trim_sentences(one,100),one)  # one long sentence: left for a rewrite
         self.assertEqual(main.trim_sentences('A **big** claim. Then **more** words here.',20),'A **big** claim.')
+    def explainer(self,**k):
+        p={'topic':'Roman telescope','category':'Space','brand_fit':90,'caption':'Roman imaged the bulge in infrared.','hashtags':['#Space'],'evidence_ids':[0,1],
+           'headline':"Roman maps the Milky Way's core",'summary':'A **10-gigapixel mosaic** of the galactic centre.','slides':[{'heading':'H','body':'B'}]*5,
+           'brief':["How it works: Roman's **wide field** sees far more sky per shot.",'The key number: about **10 gigapixels**.','Still unknown: how many **planets** it finds.'],
+           'sources':[{'url':'https://nasa.gov/a'},{'url':'https://science.org/b'}],'question':'Would you zoom in?'}
+        p.update(k);return p
+    def test_missing_explainer_points_ask_for_a_rewrite(self):
+        ev=[{'url':'https://a.example/1'},{'url':'https://b.example/2'}]
+        with self.assertRaisesRegex(ValueError,'brief needs 3 points'): main.validate(self.explainer(brief=None),ev)
+        with self.assertRaisesRegex(ValueError,'brief point 1 '): main.validate(self.explainer(brief=['How: '+'word '*60,'B: x.','C: y.']),ev)
+    def test_cliches_are_rejected_with_the_phrases_named(self):
+        ev=[{'url':'https://a.example/1'},{'url':'https://b.example/2'}]
+        with self.assertRaisesRegex(ValueError,'"groundbreaking".*"paves the way"'):
+            main.validate(self.explainer(summary='A groundbreaking image that paves the way.'),ev)
+        main.validate(self.explainer(summary='Divers swam to the reef; the delved-out tunnel is old.'),ev)  # whole phrases only, not parts of words
+    def test_channel_post_has_the_explainer_and_fits_on_the_image(self):
+        with patch.object(main.review,'channel',return_value='@thebeyondknown'):
+            c=main.channel_caption(self.explainer())
+            self.assertIn("▪️ <b>How it works:</b> Roman's <b>wide field</b>",c); self.assertEqual(c.count('▪️'),3)
+            self.assertTrue(main.review.fits_media_caption(c))
+            crowded=main.channel_caption(self.explainer(summary='word '*170,brief=['Point one: '+'a'*150,'Point two: '+'b'*150,'Point three: '+'c'*150]))
+            self.assertTrue(main.review.fits_media_caption(crowded)); self.assertLess(crowded.count('▪️'),3)  # points dropped, post never split
+    def test_instagram_caption_has_the_explainer_points(self):
+        cap=main.caption(self.explainer())
+        self.assertIn("▪️ How it works: Roman's wide field sees far more sky per shot.",cap); self.assertNotIn('**',cap)
+        self.assertLess(cap.index('▪️'),cap.index('💬'))
+        huge=main.caption(self.explainer(caption='C'*600,hashtags=['#Space'],sources=[{'url':'https://a.example/'+'y'*200}]*3,brief=['A: '+'x'*160]*3,question='q'*90))
+        self.assertLessEqual(len(huge),main.IG_CAPTION_LIMIT)
     def test_all_length_problems_are_reported_together(self):
         ev=[{'url':'https://example.org/a'},{'url':'https://example.net/b'}]
         slides=[{'heading':'H'*65,'body':'b'}]+[{'heading':'Heading','body':'z'*140}]+[{'heading':'Heading','body':'b'}]*3
-        p={'topic':'T','category':'Space','brand_fit':90,'caption':'C','summary':'s'*300,'hashtags':['#Space'],'evidence_ids':[0,1],'slides':slides}
+        p={'topic':'T','category':'Space','brand_fit':90,'caption':'C','brief':['How it works: A.','The key number: B.','Still unknown: C.'],'summary':'s'*300,'hashtags':['#Space'],'evidence_ids':[0,1],'slides':slides}
         with self.assertRaises(ValueError) as e: main.validate(p,ev)
         msg=str(e.exception)
         for part in ('summary 300/280','slide 1 heading 65/55','slide 2 heading 7/55, body 140/120'): self.assertIn(part,msg)
     def test_two_rewrites_for_a_stubborn_draft(self):
         ev=[{'url':'https://example.org/a','text':'Roman telescope images'},{'url':'https://example.net/b','text':'Roman telescope images too'}]
         ok=[{'heading':f'Heading {i}','body':'b'} for i in range(5)]
-        base={'topic':'Roman telescope first images','category':'Space','brand_fit':92,'caption':'C','hashtags':['#Space'],'evidence_ids':[0,1]}
+        base={'topic':'Roman telescope first images','category':'Space','brand_fit':92,'caption':'C','brief':['How it works: A.','The key number: B.','Still unknown: C.'],'hashtags':['#Space'],'evidence_ids':[0,1]}
         replies=[dict(base,summary='s'*300,slides=ok),dict(base,summary='s',slides=[{'heading':'H'*70,'body':'b'}]+ok[1:]),dict(base,summary='s',slides=ok),{'approved':True,'reason':'ok'}]
         with patch.object(main,'ai',side_effect=lambda *a,**k: json_copy(replies.pop(0))), patch.object(main,'channels',return_value=['x']):
             p=main.editorial([],ev,[])

@@ -30,7 +30,7 @@ class FakeIG:
         return {}
 
 
-PACKAGE = {'topic': 'Fixture topic', 'category': 'Science', 'brand_fit': 90, 'caption': 'Caption', 'hashtags': ['#Science'],
+PACKAGE = {'topic': 'Fixture topic', 'category': 'Science', 'brand_fit': 90, 'caption': 'Caption', 'brief':['How it works: A.','The key number: B.','Still unknown: C.'], 'hashtags': ['#Science'],
            'evidence_ids': [0, 1], 'slides': [{'heading': 'Heading', 'body': 'Body text'}] * 5,
            'sources': [{'url': 'https://a.example/x'}, {'url': 'https://b.example/y'}], 'review': {'approved': True}}
 
@@ -788,7 +788,7 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(seen['images'], [('Image id 0:', 'QUJD')]); self.assertEqual(seen['data']['candidates'][0]['title'], 'Source code on a laptop screen')
 
     def test_multiple_image_queries_are_validated(self):
-        p = {'topic': 'T', 'category': 'AI', 'brand_fit': 90, 'caption': 'C', 'slides': [{'heading': 'H', 'body': 'B'}] * 5, 'evidence_ids': [0, 1],
+        p = {'topic': 'T', 'category': 'AI', 'brand_fit': 90, 'caption': 'C', 'brief': ['How it works: A.', 'The key number: B.', 'Still unknown: C.'], 'slides': [{'heading': 'H', 'body': 'B'}] * 5, 'evidence_ids': [0, 1],
              'hashtags': ['#AI'], 'image_queries': ['asteroid crater ✨', 7, 'space rock', 'x', 'y']}
         ev = [{'url': 'https://a.example/1'}, {'url': 'https://b.example/2'}]
         out = main.validate(p, ev)
@@ -901,7 +901,7 @@ class AIProviderTests(unittest.TestCase):
 
     def test_draft_with_one_source_site_is_repaired_once(self):
         ev=[{'kind':'evidence','url':f'https://{d}.example/{i}','text':'Story — body text here'} for i,d in enumerate(['a','a','b'])]
-        good={'topic':'T','category':'Science','brand_fit':90,'caption':'C','hashtags':['#Science'],'slides':[{'heading':'H','body':'B'}]*5}
+        good={'topic':'T','category':'Science','brand_fit':90,'caption':'C','brief':['How it works: A.','The key number: B.','Still unknown: C.'],'hashtags':['#Science'],'slides':[{'heading':'H','body':'B'}]*5}
         answers=[dict(good,evidence_ids=[0,1]),dict(good,evidence_ids=[0,2]),{'approved':True,'reason':'ok'}]
         with patch.dict(os.environ, {**self.ENV, **self.OPENAI}), patch.object(main,'ai',side_effect=answers) as ai:
             p=main.editorial([],ev,[])
