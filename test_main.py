@@ -124,6 +124,9 @@ class Tests(unittest.TestCase):
         ev=[{'url':'https://a.example/1'},{'url':'https://b.example/2'}]
         out=main.validate(self.explainer(brief=None,summary='A groundbreaking image.'),ev,strict=False)
         self.assertEqual(out['brief'],[])  # posted without points; the cliché is left for the reviewer
+        label=[{'heading':'Why it matters to you','body':'B'}]+[{'heading':'H','body':'B'}]*4
+        with self.assertRaisesRegex(ValueError,'section label'): main.validate(self.explainer(slides=label),ev)
+        self.assertEqual(main.validate(self.explainer(slides=label),ev,strict=False)['slides'][0]['heading'],'Why it matters to you')
         out=main.validate(self.explainer(brief=['A: ok.','B: '+'word '*60,'C: fine.']),ev,strict=False)
         self.assertEqual(out['brief'],['A: ok.','C: fine.'])
         with self.assertRaisesRegex(ValueError,'Too long.*\\| brief needs 3 points.*\\| cliché'):  # strict: all problems in one request
