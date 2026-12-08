@@ -1276,6 +1276,10 @@ def check(fmt, media_roundtrip=False, ai_ping=False):
                     report['instagram']['token_app']={'name':app.get('name'),'app_id':str(app.get('id','')),'scopes':scopes,
                         'insights_permission':any(x in scopes for x in ('instagram_manage_insights','instagram_business_manage_insights'))}
                 except Exception as e: report['instagram']['token_app']=f'unavailable ({e})'
+            try:  # prove insights are readable on the latest post, not just granted
+                latest=(ig('GET',str(me.get('user_id'))+'/media',{'fields':'id,timestamp','limit':1}).get('data') or [{}])[0]
+                report['instagram']['latest_post_insights']={'post':latest.get('id'),'metrics':insights(latest['id'])} if latest.get('id') else 'no posts yet'
+            except Exception as e: report['instagram']['latest_post_insights']=f'unavailable ({e})'
             try:
                 lim=ig('GET',str(me.get('user_id'))+'/content_publishing_limit',{'fields':'quota_usage,config'}).get('data',[{}])[0]
                 report['instagram']['publishing_limit']={'used':lim.get('quota_usage'),'total':(lim.get('config') or {}).get('quota_total')}
