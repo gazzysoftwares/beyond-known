@@ -33,10 +33,10 @@ jobs:
             for i in 1 2; do apt update -qq && apt install -y -qq --no-install-recommends $missing && break; echo "apt attempt $i failed"; done
           fi
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            # Ubuntu mirrors unreachable: fall back to the static FFmpeg build published on GitHub, checksum-verified.
-            base=https://github.com/BtbN/FFmpeg-Builds/releases/download/latest; f=ffmpeg-master-latest-linux64-gpl.tar.xz
-            cd /tmp && curl -fsSL --retry 3 --max-time 120 -O "$base/$f" -O "$base/checksums.sha256"
-            grep " $f\$" checksums.sha256 | sha256sum -c - && tar -xJf "$f" && sudo cp ffmpeg-*/bin/ffmpeg ffmpeg-*/bin/ffprobe /usr/local/bin/
+            # Ubuntu mirrors unreachable: fall back to one pinned static FFmpeg build (fixed release, SHA-256 hard-coded here).
+            base=https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-08-12-40; f=ffmpeg-n8.1.4-6-gb017be31ff-linux64-gpl-8.1.tar.xz
+            cd /tmp && curl -fsSL --retry 3 --max-time 120 -O "$base/$f"
+            echo "b979d3dc0e574da03186e30704e220a12118ea631adb5cdaf5f26704c9c3a019  $f" | sha256sum -c - && tar -xJf "$f" && sudo cp ffmpeg-*/bin/ffmpeg ffmpeg-*/bin/ffprobe /usr/local/bin/
           fi
           ffmpeg -version | head -1
       - name: Unit tests (offline, no secrets)
