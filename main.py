@@ -1247,9 +1247,10 @@ def check(fmt, media_roundtrip=False, ai_ping=False):
             report['instagram']['api_host']=ig_host(env('IG_ACCESS_TOKEN'))
             if not env('IG_ACCESS_TOKEN').startswith('IG'):  # which Meta app the token is from, and what it may do
                 try:
-                    t=ig('GET','debug_token',{'input_token':RUN.get('ig_token') or env('IG_ACCESS_TOKEN')}).get('data',{})
-                    scopes=sorted(t.get('scopes') or [])
-                    report['instagram']['token_app']={'name':t.get('application'),'app_id':str(t.get('app_id','')),'type':t.get('type'),'scopes':scopes,
+                    app=ig('GET','app',{'fields':'id,name'})
+                    perms=ig('GET','me/permissions',{}).get('data',[])
+                    scopes=sorted(x.get('permission','') for x in perms if x.get('status')=='granted')
+                    report['instagram']['token_app']={'name':app.get('name'),'app_id':str(app.get('id','')),'scopes':scopes,
                         'insights_permission':any(x in scopes for x in ('instagram_manage_insights','instagram_business_manage_insights'))}
                 except Exception as e: report['instagram']['token_app']=f'unavailable ({e})'
             try:
