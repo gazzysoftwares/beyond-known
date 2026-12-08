@@ -1377,6 +1377,12 @@ def check(fmt, media_roundtrip=False, ai_ping=False):
                 report['instagram']['publishing_limit']={'used':lim.get('quota_usage'),'total':(lim.get('config') or {}).get('quota_total')}
             except Exception as e: report['instagram']['publishing_limit']=f'unavailable ({e})'
             RUN['ig_token']=None
+        report['image_sources']={}
+        for name,fn,key in (('unsplash',images.unsplash_search,'UNSPLASH_ACCESS_KEY'),('pixabay',images.pixabay_search,'PIXABAY_API_KEY')):
+            if not env(key): report['image_sources'][name]='no key set';continue
+            try: report['image_sources'][name]=f'ok ({len(fn("telescope",3))} results)'
+            except requests.HTTPError as e: report['image_sources'][name]=f'failed (HTTP {e.response.status_code})'  # never the URL: Pixabay's holds the key
+            except Exception as e: report['image_sources'][name]=f'failed ({type(e).__name__})'
     finally: st.close()
     print(json.dumps(report,indent=2,default=str))
 

@@ -745,6 +745,36 @@ class TelegramClientTests(unittest.TestCase):
 
 
 class ImageTests(unittest.TestCase):
+    def fake_get(self, payload):
+        class R:
+            ok = True
+            def raise_for_status(self): pass
+            def json(self): return payload
+        return lambda url, params=None, headers=None, timeout=None: R()
+
+    def test_unsplash_results_are_parsed_and_credited(self):
+        hit = {'urls': {'raw': 'https://images.unsplash.com/photo-1?ixid=x', 'small': 's'}, 'links': {'html': 'https://unsplash.com/photos/abc', 'download_location': 'https://api.unsplash.com/photos/abc/download'},
+               'alt_description': 'radio telescope dish at night', 'user': {'name': 'Ana Lee'}, 'width': 4000, 'height': 5000, 'tags': [{'title': 'telescope'}]}
+        bad = dict(hit, urls={'raw': 'https://evil.example/x.jpg'})
+        with patch.dict(os.environ, {'UNSPLASH_ACCESS_KEY': 'k'}), patch.object(main.images.requests, 'get', side_effect=self.fake_get({'results': [hit, bad]})):
+            out = main.images.unsplash_search('telescope')
+        self.assertEqual(len(out), 1); r = out[0]
+        self.assertTrue(r['url'].startswith('https://images.unsplash.com/photo-1?ixid=x&w=2160'))
+        self.assertEqual(main.images.credit(r), 'Ana Lee on Unsplash'); self.assertIn('unsplash', main.images.LICENSES)
+        self.assertEqual(main.images.meta(dict(r, _query='q'), 'ai')['landing'], 'https://unsplash.com/photos/abc')
+
+    def test_pixabay_results_are_parsed_and_credited(self):
+        hit = {'largeImageURL': 'https://pixabay.com/get/abc_1280.jpg', 'webformatURL': 'w', 'tags': 'server, data center, network',
+               'user': 'techphoto', 'pageURL': 'https://pixabay.com/photos/server-123/', 'imageWidth': 6000, 'imageHeight': 4000}
+        with patch.dict(os.environ, {'PIXABAY_API_KEY': 'k'}), patch.object(main.images.requests, 'get', side_effect=self.fake_get({'hits': [hit, dict(hit, largeImageURL='http://x/y.jpg')]})):
+            out = main.images.pixabay_search('server')
+        self.assertEqual(len(out), 1); self.assertEqual(main.images.credit(out[0]), 'techphoto on Pixabay')
+        self.assertEqual([t['name'] for t in out[0]['tags']], ['server', 'data center', 'network'])
+
+    def test_photo_sources_without_keys_cost_nothing(self):
+        with patch.dict(os.environ, {'UNSPLASH_ACCESS_KEY': '', 'PIXABAY_API_KEY': ''}), patch.object(main.images.requests, 'get', side_effect=AssertionError('no call')):
+            self.assertEqual(main.images.unsplash_search('x'), []); self.assertEqual(main.images.pixabay_search('x'), [])
+
     def test_only_allowed_licences_and_safe_results(self):
         results = [{'license': 'by-nd', 'url': 'https://x/1.jpg', 'title': 'Galaxy'},
                    {'license': 'by', 'url': 'https://x/2.jpg', 'title': 'Portrait of a CEO'},

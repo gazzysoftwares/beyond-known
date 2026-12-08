@@ -14,7 +14,8 @@ from PIL import Image
 
 LOG = logging.getLogger('beyond-known')
 SEARCH = 'https://api.openverse.org/v1/images/'
-LICENSES = {'cc0': 'CC0', 'pdm': 'Public domain', 'by': 'CC BY'}
+LICENSES = {'cc0': 'CC0', 'pdm': 'Public domain', 'by': 'CC BY', 'unsplash': 'Unsplash License', 'pixabay': 'Pixabay Content License'}
+OPEN_CC = ('cc0', 'pdm', 'by')  # the Creative Commons licences Openverse is asked for
 MAX_BYTES = 12 * 1024 * 1024
 MAX_PIXELS = 40_000_000
 # Wikimedia and others throttle anonymous bots: identify the client and a public contact page.
@@ -32,6 +33,8 @@ def enabled(reviewing=False):
 
 
 def credit(r):
+    if r.get('source') == 'unsplash': return f"{credits.text(r.get('creator'), 60) or 'Photographer'} on Unsplash"
+    if r.get('source') == 'pixabay': return f"{credits.text(r.get('creator'), 60) or 'Creator'} on Pixabay"
     lic = LICENSES.get(r.get('license', ''), 'CC')
     ver = re.sub(r'[^0-9.]', '', str(r.get('license_version') or ''))[:5]
     ver = f" {ver}" if ver and r.get('license') == 'by' else ''
@@ -48,7 +51,7 @@ def plain(text):
 
 
 def search(query, page_size=12):
-    r = requests.get(SEARCH, params={'q': query, 'license': ','.join(LICENSES), 'mature': 'false', 'page_size': page_size,
+    r = requests.get(SEARCH, params={'q': query, 'license': ','.join(OPEN_CC), 'mature': 'false', 'page_size': page_size,
                                      'aspect_ratio': 'tall,square,wide', 'size': 'large,medium'}, headers=UA, timeout=15)
     r.raise_for_status()
     return r.json().get('results', [])
@@ -116,6 +119,59 @@ def nasa_search(query, page_size=15):
     return out
 
 
+UNSPLASH_SEARCH = 'https://api.unsplash.com/search/photos'
+PIXABAY_SEARCH = 'https://pixabay.com/api/'
+
+
+def unsplash_search(query, page_size=15):
+    """Unsplash (free key UNSPLASH_ACCESS_KEY; Unsplash License: free use and edits, photographer
+    credited). Empty without a key."""
+    key = _env('UNSPLASH_ACCESS_KEY')
+    if not key: return []
+    r = requests.get(UNSPLASH_SEARCH, params={'query': query, 'per_page': page_size, 'content_filter': 'high'},
+                     headers={**UA, 'Authorization': 'Client-ID ' + key, 'Accept-Version': 'v1'}, timeout=15)
+    r.raise_for_status()
+    out = []
+    for it in r.json().get('results', []):
+        raw, page = (it.get('urls') or {}).get('raw') or '', (it.get('links') or {}).get('html') or ''
+        if not raw.startswith('https://images.unsplash.com/'): continue
+        out.append({'url': raw + ('&' if '?' in raw else '?') + 'w=2160&q=85&fm=jpg&fit=max',
+                    'alt_urls': [(it.get('urls') or {}).get('full') or ''], 'thumbnail': (it.get('urls') or {}).get('small') or '',
+                    'title': it.get('alt_description') or it.get('description') or '', 'creator': (it.get('user') or {}).get('name') or '',
+                    'license': 'unsplash', 'license_version': '', 'license_url': '', 'foreign_landing_url': page, 'source': 'unsplash',
+                    'width': it.get('width'), 'height': it.get('height'),
+                    'track': (it.get('links') or {}).get('download_location') or '',  # Unsplash asks to report each download
+                    'tags': [{'name': t.get('title', '')} for t in (it.get('tags') or []) if isinstance(t, dict)][:12]})
+    return out
+
+
+def pixabay_search(query, page_size=20):
+    """Pixabay (free key PIXABAY_API_KEY; Pixabay Content License: free use and edits, no credit
+    required, credited anyway). Images are downloaded, never hotlinked. Empty without a key."""
+    key = _env('PIXABAY_API_KEY')
+    if not key: return []
+    r = requests.get(PIXABAY_SEARCH, params={'key': key, 'q': query[:100], 'image_type': 'photo', 'safesearch': 'true',
+                                             'per_page': page_size, 'min_width': 1080, 'order': 'popular'}, headers=UA, timeout=15)
+    r.raise_for_status()
+    out = []
+    for it in r.json().get('hits', []):
+        url = it.get('largeImageURL') or ''
+        if not url.startswith('https://pixabay.com/'): continue
+        out.append({'url': url, 'thumbnail': it.get('webformatURL') or '', 'title': (it.get('tags') or '').replace(',', ' '),
+                    'creator': it.get('user') or '', 'license': 'pixabay', 'license_version': '', 'license_url': '',
+                    'foreign_landing_url': it.get('pageURL') or '', 'source': 'pixabay',
+                    'width': it.get('imageWidth'), 'height': it.get('imageHeight'),
+                    'tags': [{'name': t.strip()} for t in (it.get('tags') or '').split(',') if t.strip()][:12]})
+    return out
+
+
+def track_download(r):
+    """Unsplash's API terms: report each photo that is actually used. Best effort."""
+    if r.get('source') != 'unsplash' or not str(r.get('track', '')).startswith('https://api.unsplash.com/'): return
+    try: requests.get(r['track'], headers={**UA, 'Authorization': 'Client-ID ' + _env('UNSPLASH_ACCESS_KEY')}, timeout=10)
+    except requests.RequestException: pass
+
+
 NASA_TOPICS = {'Space', 'Physics', 'Earth & Climate'}
 
 
@@ -130,6 +186,10 @@ def candidates(queries, topic, keep=8, category=''):
         if category in NASA_TOPICS:
             try: results += nasa_search(q[:80])
             except Exception as e: LOG.warning('NASA image search unavailable for %r (%s)', q, type(e).__name__)
+        # Studio-grade photography first (when keys are set), then the open-licence library.
+        for name, fn in (('Unsplash', unsplash_search), ('Pixabay', pixabay_search)):
+            try: results += fn(q[:80])
+            except Exception as e: LOG.warning('%s image search unavailable for %r (%s)', name, q, type(e).__name__)
         try: results += search(q[:80], page_size=20)
         except Exception as e:
             LOG.warning('Image search unavailable for %r (%s)', q, type(e).__name__)
@@ -142,7 +202,8 @@ def candidates(queries, topic, keep=8, category=''):
             if w and h and (w < 1000 or h < 900): continue  # sharp covers only
             overlap = len(want & words(describe(r)))
             shape = 1 if w and h and 0.6 <= h / w <= 1.4 else 0
-            out.append(dict(r, _query=q, _overlap=overlap, _score=3 * overlap + shape + 2 * (r.get('source') == 'nasa')))
+            pro = {'nasa': 2, 'unsplash': 2, 'pixabay': 1}.get(r.get('source'), 0)  # curated, high-resolution photography
+            out.append(dict(r, _query=q, _overlap=overlap, _score=3 * overlap + shape + pro))
     out.sort(key=lambda r: -r['_score'])
     return out[:keep]
 
@@ -198,7 +259,7 @@ def choose(queries, topic, judge=None, category='', sources=None):
         try: im = download_any([r['url']] + list(r.get('alt_urls') or []))
         except Exception as e:
             LOG.info('Skipped image %s (%s)', urlparse(r.get('url', '')).hostname, e); continue
-        m = meta(r, how)
+        m = meta(r, how); track_download(r)
         LOG.info('Cover image (%s, query %r): %s', how, m['query'], m['credit'])
         return im, m
     LOG.info('No photo matched the story well enough; using the built-in artwork'); return None

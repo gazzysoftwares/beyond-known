@@ -9,7 +9,7 @@ import re
 
 LICENSE_HOSTS = {'creativecommons.org'}
 LANDING_HOSTS = {'freesound.org', 'commons.wikimedia.org', 'flickr.com', 'rawpixel.com', 'nasa.gov', 'images.nasa.gov',
-                 'wikimedia.org', 'europeana.eu', 'si.edu', 'metmuseum.org', 'nypl.org', 'smithsonianmag.com', 'stocksnap.io'}
+                 'wikimedia.org', 'europeana.eu', 'si.edu', 'metmuseum.org', 'nypl.org', 'smithsonianmag.com', 'stocksnap.io', 'unsplash.com', 'pixabay.com'}
 URL = re.compile(r'(https?://\S+|www\.\S+|\b\S+\.(com|org|net|io|ly|me|co)\b\S*)', re.I)
 
 
