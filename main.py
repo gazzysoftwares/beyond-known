@@ -428,6 +428,10 @@ def add_second_site(p,evidence):
     return dict(p,evidence_ids=ids+[best[1]])
 
 def editorial(telegram,evidence,history,perf=None):
+    # Stories about a recent post are taken out before the AI sees them, so it can't spend its rewrites on them.
+    fresh=[e for e in evidence if not repeats(str(e.get('text','')).split(' — ')[0],history)]
+    if len(fresh)<len(evidence): LOG.info('Left out %s evidence items that repeat a recent post',len(evidence)-len(fresh))
+    evidence=fresh
     if len(evidence)<2: raise ValueError('Insufficient current evidence')
     primary=channels()[0].lower()
     # Gemini gets full excerpts; a fallback (Groq free: 8K tokens/min, answer included) gets a short
@@ -452,7 +456,7 @@ def editorial(telegram,evidence,history,perf=None):
             LOG.warning('Draft rejected (%s); asking the AI to fix it (rewrite %s of 2)',str(problem)[:300],attempt)
             out=ai(FIX,{'problem':str(problem),'draft':draft,'evidence':ev(evidence)},small={'problem':str(problem),'draft':draft,'evidence':small_ev})
             note(out)
-            out=out if not isinstance(out,dict) or out.get('skip') is True else {**draft,**out}  # keep fields the fix left out
+            out=out if not isinstance(out,dict) or out.get('skip') is True else add_second_site({**draft,**out},evidence)  # keep fields the fix left out
             try: out=validate(out,evidence,strict=attempt<2);check_repeat(out,history);return out
             except ValueError as e:
                 if attempt==2 or str(e) in ('Editorial skip','Brand fit below threshold'): raise
@@ -479,13 +483,18 @@ FACT_CHECK='''Act as skeptical fact-checker. Check EVERY factual statement in ho
 
 GENERIC=set('data breach breaches attack attacks hack hacked hackers cyberattack vulnerability flaw security leak leaked stolen tools model models discovery discovered planet planets star stars space telescope universe species energy climate health brain human humans world record google apple microsoft openai'.split())
 
-def check_repeat(p, history):
-    """A story that repeats one of the last few posts (same specific subject, worded differently) is
-    rejected: 'DoorDash data breach via AI tools' repeats 'DoorDash AI Data Breach'."""
-    new=keywords(f"{p.get('topic','')} {p.get('headline','')}")
-    for old in (history or [])[:4]:  # only the last few posts: a later follow-up on the same subject is fine
+def repeats(text, history):
+    """The recent post (one of the last few) that `text` is about again, or None. A later follow-up on
+    the same subject is fine: 'DoorDash data breach via AI tools' repeats 'DoorDash AI Data Breach'."""
+    new=keywords(text)
+    for old in (history or [])[:4]:
         shared=new&keywords(str(old))
-        if len(shared)>=2 and shared-GENERIC: raise ValueError(f'Topic repeats a recent post ({str(old)[:80]}): choose a different story')
+        if len(shared)>=2 and shared-GENERIC: return str(old)
+    return None
+
+def check_repeat(p, history):
+    old=repeats(f"{p.get('topic','')} {p.get('headline','')}",history)
+    if old: raise ValueError(f'Topic repeats a recent post ({old[:80]}): choose a different story')
 
 BG=design.BG
 

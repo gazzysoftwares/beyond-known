@@ -141,6 +141,14 @@ class Tests(unittest.TestCase):
             return dict(good)
         with patch.object(main,'ai',side_effect=fake_ai): p=main.editorial([],ev,[])
         self.assertEqual(p['brief'],[]); self.assertTrue(p['review']['approved'])
+    def test_stories_about_a_recent_post_are_never_offered_to_the_writer(self):
+        ev=[{'url':'https://a.example/1','text':'Nancy Grace Roman telescope shows off debut photos — body'},
+            {'url':'https://b.example/2','text':'Fornax galaxy cluster mapped — body'},{'url':'https://c.example/3','text':'Bee brains count to five — body'}]
+        seen={}
+        def fake_ai(prompt,data,small=None): seen['ev']=[e['text'] for e in data['evidence']];return {'skip':True,'reason':'test'}
+        with patch.object(main,'ai',side_effect=fake_ai), self.assertRaises(ValueError):
+            main.editorial([],ev,['NASA releases 10-gigapixel image from the Roman Space Telescope'])
+        self.assertEqual(len(seen['ev']),2); self.assertFalse(any('Roman' in t for t in seen['ev']))
     def test_caption_limit_counts_visible_text_only(self):
         link='<a href="https://example.com/'+'x'*400+'">example.com</a>'
         self.assertTrue(main.review.fits_media_caption('y'*1000+link))
