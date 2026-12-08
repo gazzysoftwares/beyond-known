@@ -958,6 +958,16 @@ def expire_reviews(st, host):
                     try: cleanup_media(st,host,day=str(job['day']))
                     except Exception as e: LOG.warning('Media cleanup deferred: %s',e)
 
+def post_links(channel_msg, ig_media):
+    """Link buttons for the review message: the channel post and the Instagram post (best effort, never raises)."""
+    links=[]
+    if str(channel_msg or '').isdigit(): links.append(('Open in channel',review.channel_link(channel_msg)))
+    if ig_media:
+        try: url=str(ig('GET',str(ig_media),{'fields':'permalink'}).get('permalink') or '')
+        except Exception as e: LOG.warning('Instagram permalink unavailable: %s',e);url=''
+        links.append(('Open on Instagram',url or f"https://www.instagram.com/{env('INSTAGRAM_HANDLE','@the.beyond.known').lstrip('@')}/"))
+    return links
+
 UNSURE=('sending','unconfirmed')  # channel post states that need checking before anything is re-sent
 
 def channel_marker(state):
@@ -1042,8 +1052,10 @@ def publish_approved(st, host, run_id, today):
                 if msg:
                     st.update_job(day,run_id,telegram_post=msg)
                     LOG.info('Posted approved draft %s to the Telegram channel (message %s)',day,msg)
-                    review.notify(f'📣 Posted to the Telegram channel: {p.get("topic","")}')
                     pin_post(st,msg)
+                    # The review message itself shows progress and links: no extra messages.
+                    left='' if not (ig_on and not ig_done) else '\n⏳ Instagram: next, in a moment' if ig_room else '\n⏳ Instagram: at the next scheduled run (its daily slot is used)'
+                    review.review_status(p.get('review_msg'),f"✅ APPROVED\n📣 Telegram channel: posted at {now().strftime('%H:%M %Z')}{left}",post_links(msg,None))
             if ig_on and not ig_done and not ig_room:
                 st.update_job(day,run_id,lease_expires=None)  # Instagram later, within the review window
                 LOG.info('Instagram post for %s waits: its publish slot is used',day);return False
@@ -1056,14 +1068,15 @@ def publish_approved(st, host, run_id, today):
                 st.update_job(day,run_id,status='publishing')  # before publishing: reconcilable, never re-posted
                 mid=publish_container(cid)
                 st.update_job(day,run_id,status='approved',media=mid)  # Instagram done; finished below once every destination is
-                LOG.info('Published approved draft %s to Instagram as %s',day,mid);review.notify(f'📣 Posted to Instagram: {p.get("topic","")}')
+                LOG.info('Published approved draft %s to Instagram as %s',day,mid)
             current=st.get_job(day) or {}
             if tg_on and str(current.get('telegram_post') or '').startswith(UNSURE):
                 st.update_job(day,run_id,lease_expires=None)  # channel post still being confirmed: finish on a later run
                 LOG.info('Draft %s waits for its channel post to be confirmed',day);return False
             st.update_job(day,run_id,status='published',lease_expires=None)
             done=[n for n,ok in (('Instagram',ig_on),('Telegram channel',tg_on)) if ok]
-            review.review_status(p.get('review_msg'),f"✅ APPROVED\n📣 POSTED at {now().strftime('%H:%M %Z')} to {' and '.join(done) or 'nowhere (no destination is on)'}.")
+            review.review_status(p.get('review_msg'),f"✅ APPROVED\n📣 POSTED at {now().strftime('%H:%M %Z')} to {' and '.join(done) or 'nowhere (no destination is on)'}.",
+                                 post_links(current.get('telegram_post') if tg_on else None,current.get('media') if ig_on else None))
             try: cleanup_media(st,host,day=day)
             except Exception as e: LOG.warning('Media cleanup deferred to next run: %s',e)
             return True

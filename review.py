@@ -47,14 +47,16 @@ def send_review(day, token, paths, caption_text, package, fmt, chat_id=None):
     chat = chat_id or _env('TELEGRAM_ADMIN_CHAT_ID')
     paths = [Path(p) for p in paths]
     if fmt == 'reel':
-        with paths[0].open('rb') as f: call('sendVideo', {'chat_id': chat, 'supports_streaming': 'true'}, {'video': f}, timeout=180)
+        with paths[0].open('rb') as f: sent = call('sendVideo', {'chat_id': chat, 'supports_streaming': 'true'}, {'video': f}, timeout=180)
     else:
         handles = [p.open('rb') for p in paths[:10]]
         try:
             media = [{'type': 'photo', 'media': f'attach://p{i}'} for i in range(len(handles))]
-            call('sendMediaGroup', {'chat_id': chat, 'media': json.dumps(media)}, {f'p{i}': h for i, h in enumerate(handles)}, timeout=180)
+            sent = call('sendMediaGroup', {'chat_id': chat, 'media': json.dumps(media)}, {f'p{i}': h for i, h in enumerate(handles)}, timeout=180)
         finally:
             for h in handles: h.close()
+    # The preview's message ids, so a Reject can delete the whole draft (slides and buttons) at once.
+    media_ids = [m['message_id'] for m in (sent if isinstance(sent, list) else [sent]) if isinstance(m, dict) and m.get('message_id')]
     image = package.get('image') or {}
     header = (("⚠️ BASIC CARD (made without AI, NOT fact-checked): check the quotes before approving\n" if package.get('basic') else '')
               + f"📝 Beyond Known draft for {day}\n{package.get('category', '')} · {package.get('topic', '')}\n"
@@ -68,16 +70,28 @@ def send_review(day, token, paths, caption_text, package, fmt, chat_id=None):
                                     {'text': '❌ Reject', 'callback_data': f'r:{day}:{token}'}]]}
     msg = call('sendMessage', {'chat_id': chat, 'text': text, 'disable_web_page_preview': 'true', 'reply_markup': json.dumps(buttons)})
     # The message id and text (without the footer) let later runs show the posting status on this message.
-    return {'chat': str(chat), 'id': (msg or {}).get('message_id') if isinstance(msg, dict) else None, 'text': text[:len(text) - len(footer)]}
+    return {'chat': str(chat), 'id': (msg or {}).get('message_id') if isinstance(msg, dict) else None, 'text': text[:len(text) - len(footer)],
+            'media': media_ids}
 
 
-def review_status(ref, status):
-    """Best effort: replace the review message's footer/status with `status` and remove its buttons."""
+def review_status(ref, status, links=()):
+    """Best effort: replace the review message's footer/status with `status`. Its decision buttons are
+    replaced by link buttons (label, https url), or removed when there are none."""
     if not configured() or not isinstance(ref, dict) or not ref.get('id') or not ref.get('text'): return
+    row = [{'text': t, 'url': u} for t, u in links if t and str(u or '').startswith('https://')]
     try: call('editMessageText', {'chat_id': ref.get('chat') or _env('TELEGRAM_ADMIN_CHAT_ID'), 'message_id': int(ref['id']),
                                   'text': (ref['text'] + '\n\n' + status)[:CAPTION_LIMIT], 'disable_web_page_preview': 'true',
-                                  'reply_markup': json.dumps({'inline_keyboard': []})}, timeout=20)
+                                  'reply_markup': json.dumps({'inline_keyboard': [row] if row else []})}, timeout=20)
     except Exception: pass
+
+
+def channel_link(message_id):
+    """https link to a channel post: t.me/<name>/<id> for a public channel, t.me/c/<id>/<id> (members only) otherwise."""
+    try: c, mid = channel(), int(message_id)
+    except (RuntimeError, TypeError, ValueError): return ''
+    if c.startswith('@'): return f'https://t.me/{c[1:]}/{mid}'
+    if c.startswith('-100'): return f'https://t.me/c/{c[4:]}/{mid}'
+    return ''
 
 
 def channel():

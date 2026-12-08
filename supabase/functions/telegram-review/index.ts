@@ -31,6 +31,18 @@ function withStatus(cq: any, status: string) {
            reply_markup: { inline_keyboard: [] } };
 }
 
+// The draft's preview message ids (slides or reel), stored by the pipeline with the review message.
+async function previewIds(day: string): Promise<number[]> {
+  const key = Deno.env.get("BK_SECRET_KEY") ?? "";
+  try {
+    const r = await fetch(`${Deno.env.get("SUPABASE_URL")}/rest/v1/bk_jobs?day=eq.${day}&select=review:package->review_msg->media`,
+      { headers: { apikey: key, Authorization: `Bearer ${key}` } });
+    if (!r.ok) return [];
+    const ids = (await r.json())?.[0]?.review;
+    return Array.isArray(ids) ? ids.filter((x: unknown) => Number.isInteger(x) && (x as number) > 0).slice(0, 20) : [];
+  } catch (_) { return []; }
+}
+
 // Answers the tap (toast) through the Bot API, so the webhook response itself can edit the message.
 // Without TELEGRAM_BOT_TOKEN the tap spinner simply times out; the message still updates.
 async function toast(id: string, text: string): Promise<boolean> {
@@ -112,11 +124,18 @@ Deno.serve(async (req) => {
   let status = "", reply = "";
   if (result === "ok" && decision === "approved") {
     status = `✅ APPROVED at ${stamp}
-⏳ Posting ${nextRun()} to Instagram and the Telegram channel. You'll get a message here when it's live.`;
+⏳ Posting ${nextRun()} to Instagram and the Telegram channel. This message updates with the links once it's live.`;
     reply = `✅ Approved. Posting ${nextRun()}.`;
   } else if (result === "ok") {
+    // Rejected: remove the whole draft (preview and this message) so the chat keeps only what matters.
+    reply = `❌ Rejected. Nothing will be posted for ${m[2]}; the draft was removed.`;
+    const chat = cq.message?.chat?.id, own = cq.message?.message_id;
+    if (chat && own) {
+      await toast(cq.id, reply);
+      const ids = [...new Set([...(await previewIds(m[2])), own])];
+      return json({ method: "deleteMessages", chat_id: chat, message_ids: ids });
+    }
     status = `❌ REJECTED at ${stamp}. Nothing will be posted for ${m[2]}.`;
-    reply = `❌ Rejected. Nothing will be posted for ${m[2]}.`;
   } else if (/^(draft|approved|publishing|published|rejected|expired|failed|stale|not_found)$/.test(result)) {
     if (result === "draft" || result === "not_found") result = "replaced by a newer draft";
     status = `ℹ️ No longer open: this draft is ${result}.`;

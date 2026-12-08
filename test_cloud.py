@@ -265,6 +265,25 @@ class ReviewFlowTests(unittest.TestCase):
         self.assertEqual(len(ig.published), 1); self.assertEqual(self.job()['status'], 'published')
         self.assertEqual(sorted(self.host.deleted), sorted(self.host.uploaded))
 
+    def test_review_message_shows_progress_and_links_without_extra_messages(self):
+        self.send.stop(); ref = {'chat': '42', 'id': 5, 'text': 'Draft', 'media': [3, 4]}
+        self.send = patch.object(main.review, 'send_review', side_effect=lambda *a, **k: self.sent.append(a) or ref); self.send.start()
+        ig = FakeIG(); real = ig.__call__
+        ig_calls = lambda m, path, params: {'permalink': 'https://www.instagram.com/p/ABC/'} if params.get('fields') == 'permalink' else real(m, path, params)
+        statuses = []
+        with patch.dict(os.environ, {'TELEGRAM_POST_CHAT_ID': '@thebeyondknown'}), patch.object(main, 'ig', ig_calls), \
+             patch.object(main.review, 'post_to_channel', return_value='77'), \
+             patch.object(main.review, 'review_status', side_effect=lambda r, s, links=(): statuses.append((r, s, list(links)))):
+            main.daily(); self.approve(); main.daily()
+        self.assertEqual(self.job()['status'], 'published')
+        main.review.notify.assert_not_called()  # no separate "Posted to ..." messages any more
+        self.assertTrue(all(r == ref for r, _, _ in statuses))
+        first, last = statuses[0], statuses[-1]
+        self.assertIn('Telegram channel: posted at', first[1]); self.assertIn('Instagram: next', first[1])
+        self.assertEqual(first[2], [('Open in channel', 'https://t.me/thebeyondknown/77')])
+        self.assertIn('POSTED at', last[1])
+        self.assertEqual(last[2], [('Open in channel', 'https://t.me/thebeyondknown/77'), ('Open on Instagram', 'https://www.instagram.com/p/ABC/')])
+
     def test_auto_publish_off_never_posts_an_approved_draft(self):
         ig = FakeIG()
         with patch.object(main, 'ig', ig): main.daily()
@@ -945,6 +964,28 @@ class ReviewStatusTest(unittest.TestCase):
         method, data = calls[0]
         self.assertEqual(method, 'editMessageText'); self.assertEqual(data['message_id'], 9)
         self.assertEqual(data['text'], 'Draft\n\nPOSTED'); self.assertEqual(json.loads(data['reply_markup']), {'inline_keyboard': []})
+
+    def test_status_link_buttons_keep_only_https(self):
+        calls = []
+        env = {'TELEGRAM_BOT_TOKEN': '1:' + 'a' * 35, 'TELEGRAM_ADMIN_CHAT_ID': '42'}
+        with patch.dict(os.environ, env), patch.object(main.review, 'call', side_effect=lambda m, d=None, f=None, timeout=60: calls.append((m, d))):
+            main.review.review_status({'chat': '42', 'id': 9, 'text': 'Draft'}, 'POSTED',
+                                      [('Open in channel', 'https://t.me/x/1'), ('Bad', 'javascript:alert(1)'), ('Empty', '')])
+        self.assertEqual(json.loads(calls[0][1]['reply_markup']), {'inline_keyboard': [[{'text': 'Open in channel', 'url': 'https://t.me/x/1'}]]})
+
+    def test_channel_links(self):
+        for chat, want in (('@thebeyondknown', 'https://t.me/thebeyondknown/12'), ('-1001234567', 'https://t.me/c/1234567/12'), ('', '')):
+            with patch.dict(os.environ, {'TELEGRAM_POST_CHAT_ID': chat}): self.assertEqual(main.review.channel_link('12'), want)
+
+    def test_send_review_keeps_preview_ids_for_reject(self):
+        results = {'sendMediaGroup': [{'message_id': 30}, {'message_id': 31}], 'sendMessage': {'message_id': 32}}
+        env = {'TELEGRAM_BOT_TOKEN': '1:' + 'a' * 35, 'TELEGRAM_ADMIN_CHAT_ID': '42'}
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, env), \
+             patch.object(main.review, 'call', side_effect=lambda m, d=None, f=None, timeout=60: results[m]):
+            paths = [Path(d) / f'{i}.png' for i in range(2)]
+            for p in paths: p.write_bytes(b'x')
+            ref = main.review.send_review('2026-12-08', 'tok', paths, 'Caption', {'topic': 'T'}, 'carousel')
+        self.assertEqual((ref['id'], ref['media']), (32, [30, 31]))
 
 
 if __name__ == '__main__': unittest.main()
