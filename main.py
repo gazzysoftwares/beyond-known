@@ -1252,7 +1252,17 @@ def check(fmt, media_roundtrip=False, ai_ping=False):
                 me=ig('GET','me',{'fields':'user_id,username,account_type'})
                 me=(me.get('data') or [me])[0] if isinstance(me.get('data'),list) else me
             else:  # Facebook-graph token: read the configured Instagram account directly
-                me=ig('GET',env('IG_USER_ID'),{'fields':'id,username'});me['user_id']=me.get('id')
+                try: me=ig('GET',env('IG_USER_ID'),{'fields':'id,username'});me['user_id']=me.get('id')
+                except RuntimeError as e:
+                    # Say what this token CAN reach, so a wrong app or a missing asset assignment is obvious.
+                    diag={'error':str(e)[:200],'token_kind':'system-user/Facebook (EAA)' if env('IG_ACCESS_TOKEN').startswith('EAA') else 'other'}
+                    for key,path,params in (('token_owner','me',{'fields':'id,name'}),('app','app',{'fields':'id,name'}),
+                                            ('pages_and_instagram','me/accounts',{'fields':'name,instagram_business_account{id,username}'})):
+                        try: diag[key]=ig('GET',path,params)
+                        except Exception as x: diag[key]=f'unavailable ({str(x)[:160]})'
+                    try: diag['scopes']=sorted(x.get('permission','') for x in ig('GET','me/permissions',{}).get('data',[]) if x.get('status')=='granted')
+                    except Exception as x: diag['scopes']=f'unavailable ({str(x)[:160]})'
+                    print(json.dumps({'instagram_account_unreachable':diag,'IG_USER_ID':env('IG_USER_ID')},indent=2,default=str));raise
             report['instagram']={'username':me.get('username'),'user_id':str(me.get('user_id','')),'account_type':me.get('account_type'),
                                  'matches_IG_USER_ID':str(me.get('user_id',''))==env('IG_USER_ID')}
             tok=json.loads((st.get_setting('ig_token') or {}).get('value','{}'))
