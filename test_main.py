@@ -120,6 +120,32 @@ class Tests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'"groundbreaking".*"paves the way"'):
             main.validate(self.explainer(summary='A groundbreaking image that paves the way.'),ev)
         main.validate(self.explainer(summary='Divers swam to the reef; the delved-out tunnel is old.'),ev)  # whole phrases only, not parts of words
+    def test_style_problems_never_block_the_last_rewrite(self):
+        ev=[{'url':'https://a.example/1'},{'url':'https://b.example/2'}]
+        out=main.validate(self.explainer(brief=None,summary='A groundbreaking image.'),ev,strict=False)
+        self.assertEqual(out['brief'],[])  # posted without points; the cliché is left for the reviewer
+        out=main.validate(self.explainer(brief=['A: ok.','B: '+'word '*60,'C: fine.']),ev,strict=False)
+        self.assertEqual(out['brief'],['A: ok.','C: fine.'])
+        with self.assertRaisesRegex(ValueError,'Too long.*\\| brief needs 3 points.*\\| cliché'):  # strict: all problems in one request
+            main.validate(self.explainer(brief=None,summary='A groundbreaking image.',slides=[{'heading':'H'*70,'body':'B'}]*5),ev)
+    def test_fact_check_drops_only_the_points_when_they_are_the_problem(self):
+        ev=[{'url':'https://a.example/1','text':'a'},{'url':'https://b.example/2','text':'b'}]
+        good=self.explainer()
+        def fake_ai(prompt,data,small=None):
+            if prompt is main.FACT_CHECK: return {'approved':not data['draft'].get('brief'),'reason':'brief point 1 is not in the excerpts'}
+            return dict(good)
+        with patch.object(main,'ai',side_effect=fake_ai): p=main.editorial([],ev,[])
+        self.assertEqual(p['brief'],[]); self.assertTrue(p['review']['approved'])
+    def test_caption_limit_counts_visible_text_only(self):
+        link='<a href="https://example.com/'+'x'*400+'">example.com</a>'
+        self.assertTrue(main.review.fits_media_caption('y'*1000+link))
+        self.assertFalse(main.review.fits_media_caption('y'*1020+link))
+    def test_status_line_survives_a_long_draft_message(self):
+        calls=[]
+        with patch.dict(os.environ,{'TELEGRAM_BOT_TOKEN':'1:'+'a'*35,'TELEGRAM_ADMIN_CHAT_ID':'42'}), \
+             patch.object(main.review,'call',side_effect=lambda m,d=None,f=None,timeout=60: calls.append(d)):
+            main.review.review_status({'chat':'42','id':9,'text':'D'*5000},'📣 POSTED at 18:54 IST')
+        self.assertTrue(calls[0]['text'].endswith('📣 POSTED at 18:54 IST')); self.assertLessEqual(len(calls[0]['text']),4096)
     def test_channel_post_has_the_explainer_and_fits_on_the_image(self):
         with patch.object(main.review,'channel',return_value='@thebeyondknown'):
             c=main.channel_caption(self.explainer())

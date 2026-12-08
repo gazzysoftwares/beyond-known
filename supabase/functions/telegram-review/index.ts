@@ -27,7 +27,7 @@ function withStatus(cq: any, status: string) {
   if (!msg?.chat?.id || !msg.message_id || typeof msg.text !== "string") return null;
   const base = msg.text.replace(/\s*Approve to post it[\s\S]*$/, "").replace(/\s*(✅ APPROVED|❌ REJECTED|ℹ️ No longer open)[\s\S]*$/, "").trimEnd();
   return { method: "editMessageText", chat_id: msg.chat.id, message_id: msg.message_id,
-           text: `${base}\n\n${status}`.slice(0, 4096), disable_web_page_preview: true,
+           text: `${base.slice(0, 4096 - status.length - 2)}\n\n${status}`, disable_web_page_preview: true,
            reply_markup: { inline_keyboard: [] } };
 }
 

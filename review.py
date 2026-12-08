@@ -60,7 +60,7 @@ def send_review(day, token, paths, caption_text, package, fmt, chat_id=None):
     image = package.get('image') or {}
     header = (("⚠️ BASIC CARD (made without AI, NOT fact-checked): check the quotes before approving\n" if package.get('basic') else '')
               + f"📝 Beyond Known draft for {day}\n{package.get('category', '')} · {package.get('topic', '')}\n"
-              f"Fact-check: {(package.get('review') or {}).get('reason', '')}\n"
+              f"Fact-check: {str((package.get('review') or {}).get('reason', ''))[:300]}\n"
               + (f"Image: {image.get('credit', '')}\n" if image else '')
               + (f"Music: {(package.get('music') or {}).get('credit', '')}\n" if package.get('music') else '')
               + '\n— Caption —\n')
@@ -79,8 +79,9 @@ def review_status(ref, status, links=()):
     replaced by link buttons (label, https url), or removed when there are none."""
     if not configured() or not isinstance(ref, dict) or not ref.get('id') or not ref.get('text'): return
     row = [{'text': t, 'url': u} for t, u in links if t and str(u or '').startswith('https://')]
+    status = status[:600]  # the status line always survives; the draft text above it is shortened instead
     try: call('editMessageText', {'chat_id': ref.get('chat') or _env('TELEGRAM_ADMIN_CHAT_ID'), 'message_id': int(ref['id']),
-                                  'text': (ref['text'] + '\n\n' + status)[:CAPTION_LIMIT], 'disable_web_page_preview': 'true',
+                                  'text': ref['text'][:CAPTION_LIMIT - len(status) - 2] + '\n\n' + status, 'disable_web_page_preview': 'true',
                                   'reply_markup': json.dumps({'inline_keyboard': [row] if row else []})}, timeout=20)
     except Exception: pass
 
@@ -148,8 +149,11 @@ def find_in_channel(want_head, after_id, span=30, head=lambda t: ' '.join(str(t 
 
 
 def fits_media_caption(text):
-    """Telegram limits media captions to 1024 UTF-16 code units (emoji count as 2)."""
-    return len(text.encode('utf-16-le')) // 2 <= 1024
+    """Telegram limits media captions to 1024 UTF-16 code units (emoji count as 2) of visible text:
+    the limit applies after entity parsing, so HTML tags and link addresses don't count."""
+    import html
+    visible = html.unescape(re.sub(r'<[^>]+>', '', str(text or '')))
+    return len(visible.encode('utf-16-le')) // 2 <= 1024
 
 
 def notify(text):
