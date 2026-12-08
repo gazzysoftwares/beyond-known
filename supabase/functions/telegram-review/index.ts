@@ -11,7 +11,7 @@ const answer = (id: string, text: string) =>
   json({ method: "answerCallbackQuery", callback_query_id: id, text, show_alert: true });
 
 // The scheduled runs (UTC) that post approved drafts; keep in sync with .github/workflows/daily.yml.
-const RUNS = [[5, 23], [13, 23], [15, 47]];
+const RUNS = [[4, 25], [13, 23], [15, 47]];
 
 function nextRun(now = new Date()): string {
   const mins = now.getUTCHours() * 60 + now.getUTCMinutes();
