@@ -1245,6 +1245,13 @@ def check(fmt, media_roundtrip=False, ai_ping=False):
             tok=json.loads((st.get_setting('ig_token') or {}).get('value','{}'))
             report['instagram']['token_valid_until']=tok.get('expires_at','')[:10] if env('IG_ACCESS_TOKEN').startswith('IG') else 'never (system-user token)'
             report['instagram']['api_host']=ig_host(env('IG_ACCESS_TOKEN'))
+            if not env('IG_ACCESS_TOKEN').startswith('IG'):  # which Meta app the token is from, and what it may do
+                try:
+                    t=ig('GET','debug_token',{'input_token':RUN.get('ig_token') or env('IG_ACCESS_TOKEN')}).get('data',{})
+                    scopes=sorted(t.get('scopes') or [])
+                    report['instagram']['token_app']={'name':t.get('application'),'app_id':str(t.get('app_id','')),'type':t.get('type'),'scopes':scopes,
+                        'insights_permission':any(x in scopes for x in ('instagram_manage_insights','instagram_business_manage_insights'))}
+                except Exception as e: report['instagram']['token_app']=f'unavailable ({e})'
             try:
                 lim=ig('GET',str(me.get('user_id'))+'/content_publishing_limit',{'fields':'quota_usage,config'}).get('data',[{}])[0]
                 report['instagram']['publishing_limit']={'used':lim.get('quota_usage'),'total':(lim.get('config') or {}).get('quota_total')}
