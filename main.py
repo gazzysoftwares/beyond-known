@@ -322,6 +322,8 @@ def validate(p, evidence, strict=True):
     if not isinstance(p.get('summary'),str) or not p['summary'].strip(): p['summary']=p.get('caption','')
     for key,cap in (('summary',280),('caption',600)): p[key]=trim_sentences(p[key],cap)
     long=[]  # every length problem at once, so one rewrite can fix them all
+    if not strict and len(unmark(p.get('headline','')))>100 and 0<len(p.get('topic') or '')<=100:
+        LOG.warning('Headline still too long after rewrites; using the topic line as the headline');p['headline']=p['topic']
     for key, limit in [('topic',100),('category',35),('caption',600),('headline',100),('summary',280)]:
         if not isinstance(p.get(key),str) or not p[key].strip(): raise ValueError(f'Invalid {key} (max {limit} chars)')
         if len(unmark(p[key]))>limit: long.append(f'{key} {len(unmark(p[key]))}/{limit} chars')

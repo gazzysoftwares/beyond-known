@@ -124,6 +124,8 @@ class Tests(unittest.TestCase):
         ev=[{'url':'https://a.example/1'},{'url':'https://b.example/2'}]
         out=main.validate(self.explainer(brief=None,summary='A groundbreaking image.'),ev,strict=False)
         self.assertEqual(out['brief'],[])  # posted without points; the cliché is left for the reviewer
+        self.assertEqual(main.validate(self.explainer(headline='H'*119),ev,strict=False)['headline'],'Roman telescope')
+        with self.assertRaisesRegex(ValueError,'headline 119/100'): main.validate(self.explainer(headline='H'*119),ev)
         label=[{'heading':'Why it matters to you','body':'B'}]+[{'heading':'H','body':'B'}]*4
         with self.assertRaisesRegex(ValueError,'section label'): main.validate(self.explainer(slides=label),ev)
         self.assertEqual(main.validate(self.explainer(slides=label),ev,strict=False)['slides'][0]['heading'],'Why it matters to you')
