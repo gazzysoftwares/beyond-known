@@ -22,11 +22,23 @@ jobs:
           cache-dependency-path: requirements.txt
       - run: python -m pip install --disable-pip-version-check -q -r requirements.txt
       - name: Ensure FFmpeg and fonts
+        timeout-minutes: 6  # a stuck Ubuntu mirror must never eat the whole run
         run: |
           missing=""
           command -v ffmpeg >/dev/null || missing="$missing ffmpeg"
           fc-list 2>/dev/null | grep -qi 'DejaVuSans' || missing="$missing fonts-dejavu-core"
-          if [ -n "$missing" ]; then echo "installing:$missing"; sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends $missing; fi
+          if [ -n "$missing" ]; then
+            echo "installing:$missing"
+            apt() { sudo timeout 120 apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 "$@"; }
+            for i in 1 2; do apt update -qq && apt install -y -qq --no-install-recommends $missing && break; echo "apt attempt $i failed"; done
+          fi
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            # Ubuntu mirrors unreachable: fall back to the static FFmpeg build published on GitHub, checksum-verified.
+            base=https://github.com/BtbN/FFmpeg-Builds/releases/download/latest; f=ffmpeg-master-latest-linux64-gpl.tar.xz
+            cd /tmp && curl -fsSL --retry 3 --max-time 120 -O "$base/$f" -O "$base/checksums.sha256"
+            grep " $f\$" checksums.sha256 | sha256sum -c - && tar -xJf "$f" && sudo cp ffmpeg-*/bin/ffmpeg ffmpeg-*/bin/ffprobe /usr/local/bin/
+          fi
+          ffmpeg -version | head -1
       - name: Unit tests (offline, no secrets)
         run: python -m unittest -v
       - name: Render demo carousel and reel
