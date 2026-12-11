@@ -685,7 +685,7 @@ class CoverPolicyTests(unittest.TestCase):
     def setUp(self):
         from PIL import Image as PILImage
         self.img = PILImage.new('RGB', (1024, 1024))
-        self.env = patch.dict(os.environ, {'CF_ACCOUNT_ID': 'a' * 32, 'CF_API_TOKEN': 't', 'IMAGE_SOURCE': ''}); self.env.start()
+        self.env = patch.dict(os.environ, {'CF_ACCOUNT_ID': 'a' * 32, 'CF_API_TOKEN': 't', 'IMAGE_SOURCE': '', 'UNSPLASH_ACCESS_KEY': 'k', 'PIXABAY_API_KEY': ''}); self.env.start()
     def tearDown(self): self.env.stop()
 
     def test_space_story_prefers_a_real_nasa_photo(self):
@@ -694,16 +694,26 @@ class CoverPolicyTests(unittest.TestCase):
             self.assertIs(main.images.best_cover(['q'], 't', category='Space', prompt='p'), nasa)
         self.assertEqual(ch.call_args[1]['sources'], ('nasa',)); gen.assert_not_called()
 
+    def test_studio_photo_comes_before_ai_art(self):
+        studio = (self.img, {'credit': 'Jane on Unsplash', 'source': 'unsplash'})
+        with patch.object(main.images, 'choose', return_value=studio) as ch, patch.object(main.images, 'generate_cf') as gen:
+            self.assertIs(main.images.best_cover(['q'], 't', category='Cybersecurity', prompt='p'), studio)
+        self.assertEqual(ch.call_args[1]['sources'], ('unsplash', 'pixabay')); gen.assert_not_called()
+        calls = []
+        with patch.object(main.images, 'choose', side_effect=lambda *a, **k: calls.append(k.get('sources')) or (studio if k.get('sources') == ('unsplash', 'pixabay') else None)):
+            self.assertIs(main.images.best_cover(['q'], 't', category='Space', prompt='p'), studio)
+        self.assertEqual(calls, [('nasa',), ('unsplash', 'pixabay')])  # space: the real NASA image is tried first
+
     def test_other_stories_get_a_labelled_ai_illustration(self):
-        with patch.object(main.images, 'generate_cf', return_value=self.img), patch.object(main.images, 'choose') as ch:
+        with patch.object(main.images, 'generate_cf', return_value=self.img), patch.object(main.images, 'choose', return_value=None) as ch:
             im, meta = main.images.best_cover(['q'], 't', category='Cybersecurity', prompt='a padlock made of light')
-        ch.assert_not_called(); self.assertTrue(meta['ai'])
+        self.assertEqual([c[1].get('sources') for c in ch.call_args_list], [('unsplash', 'pixabay')]); self.assertTrue(meta['ai'])
         p = {'caption': 'C', 'hashtags': ['#AI'], 'sources': [], 'image': meta}
         cap = main.caption(p); self.assertIn('Image: AI-generated illustration', cap); self.assertNotIn('Photo:', cap)
 
     def test_falls_back_to_stock_photos_and_respects_the_setting(self):
         stock = (self.img, {'credit': 'x'})
-        with patch.object(main.images, 'generate_cf', side_effect=RuntimeError('HTTP 429')), patch.object(main.images, 'choose', return_value=stock):
+        with patch.object(main.images, 'generate_cf', side_effect=RuntimeError('HTTP 429')), patch.object(main.images, 'choose', side_effect=lambda *a, **k: None if k.get('sources') else stock):
             self.assertIs(main.images.best_cover(['q'], 't', category='AI', prompt='p'), stock)
         with patch.dict(os.environ, {'IMAGE_SOURCE': 'photos'}), patch.object(main.images, 'generate_cf') as gen, patch.object(main.images, 'choose', return_value=stock):
             self.assertIs(main.images.best_cover(['q'], 't', category='AI', prompt='p'), stock); gen.assert_not_called()

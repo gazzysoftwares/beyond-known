@@ -136,7 +136,8 @@ Supabase project from pausing.
   the text on a gradient; inner slides use the same photo blurred. Gemini image generation is not
   available on the free tier (HTTP 429). AI illustrations come from FLUX on **Cloudflare Workers AI**
   (free plan: 10,000 Neurons/day, ~100 per image; over the limit requests fail, never billed). Policy
-  (`IMAGE_SOURCE=auto`): a real NASA photo for space/physics/Earth stories when one fits, otherwise an
+  (`IMAGE_SOURCE=auto`): a real NASA photo for space/physics/Earth stories when one fits, otherwise a
+  studio-grade Unsplash/Pixabay photo the AI judge accepts (when those keys are set), otherwise an
   original AI illustration (labelled "AI illustration" on the cover and in the caption), otherwise the best
   stock photo. Needs the `CF_API_TOKEN` secret (Workers AI permission) and the `CF_ACCOUNT_ID` variable.
 

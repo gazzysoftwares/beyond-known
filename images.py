@@ -175,7 +175,7 @@ def track_download(r):
 NASA_TOPICS = {'Space', 'Physics', 'Earth & Climate'}
 
 
-def candidates(queries, topic, keep=8, category=''):
+def candidates(queries, topic, keep=8, category='', sources=None):
     """Search each query (NASA's public-domain library first for space/physics/Earth stories, then
     Openverse), drop unsafe/unusable results, and rank the rest by how well their title and tags match
     the story. Real NASA imagery gets a bonus: it is the actual subject, in high quality."""
@@ -183,19 +183,23 @@ def candidates(queries, topic, keep=8, category=''):
     seen, out = set(), []
     for q in [q for q in queries if q][:3]:
         results = []
-        if category in NASA_TOPICS:
+        use = lambda src: not sources or src in sources
+        if category in NASA_TOPICS and use('nasa'):
             try: results += nasa_search(q[:80])
             except Exception as e: LOG.warning('NASA image search unavailable for %r (%s)', q, type(e).__name__)
         # Studio-grade photography first (when keys are set), then the open-licence library.
         for name, fn in (('Unsplash', unsplash_search), ('Pixabay', pixabay_search)):
+            if not use(name.lower()): continue
             try: results += fn(q[:80])
             except Exception as e: LOG.warning('%s image search unavailable for %r (%s)', name, q, type(e).__name__)
-        try: results += search(q[:80], page_size=20)
+        try:
+            if use('openverse'): results += search(q[:80], page_size=20)
         except Exception as e:
             LOG.warning('Image search unavailable for %r (%s)', q, type(e).__name__)
             if not results: continue
         for r in results:
             url = r.get('url') or ''
+            if sources and r.get('source') not in sources: continue
             if url in seen or urlparse(url).scheme != 'https' or r.get('license') not in LICENSES or AVOID.search(describe(r)): continue
             seen.add(url)
             w, h = r.get('width') or 0, r.get('height') or 0
@@ -243,8 +247,7 @@ def choose(queries, topic, judge=None, category='', sources=None):
     if isinstance(queries, str): queries = [queries]
     queries = [plain(q)[:60] for q in queries if isinstance(q, str) and q.strip()]
     if not queries: return None
-    cands = candidates(queries, topic, category=category)
-    if sources: cands = [c for c in cands if c.get('source') in sources]
+    cands = candidates(queries, topic, category=category, sources=sources)
     if not cands:
         LOG.info('No openly licensed image candidates for %s; using the built-in artwork', queries); return None
     how, order = 'keywords', [c for c in cands if c['_overlap'] >= 2]
@@ -342,8 +345,9 @@ def illustration(prompt):
 
 def best_cover(queries, topic, judge=None, category='', prompt=''):
     """The cover image policy: a real NASA photo for space/physics/Earth stories when one fits; otherwise
-    an original AI illustration of the story; otherwise the best openly licensed stock photo. IMAGE_SOURCE
-    = auto (default) | photos (never AI) | ai (illustration first)."""
+    a studio-grade Unsplash/Pixabay photo the AI judge accepts (only when their keys are set); otherwise
+    an original AI illustration of the story; otherwise the best openly licensed photo (Openverse).
+    IMAGE_SOURCE = auto (default) | photos (never AI) | ai (illustration first)."""
     mode = _env('IMAGE_SOURCE', 'auto').lower()
     if mode == 'ai':
         return illustration(prompt) or choose(queries, topic, judge, category)
@@ -351,6 +355,9 @@ def best_cover(queries, topic, judge=None, category='', prompt=''):
         return choose(queries, topic, judge, category)
     if category in NASA_TOPICS:
         found = choose(queries, topic, judge, category, sources=('nasa',))
+        if found: return found
+    if _env('UNSPLASH_ACCESS_KEY') or _env('PIXABAY_API_KEY'):
+        found = choose(queries, topic, judge, category, sources=('unsplash', 'pixabay'))
         if found: return found
     return illustration(prompt) or choose(queries, topic, judge, category)
 
