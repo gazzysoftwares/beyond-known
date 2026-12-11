@@ -201,4 +201,127 @@ class Tests(unittest.TestCase):
             def begin_publish(self,*a): raise AssertionError('must not publish during quiet hours')
         with patch.object(main,'quiet_hours',return_value=True), patch.object(main.review,'channel',return_value='@x'), patch.object(main.review,'configured',return_value=True):
             self.assertFalse(main.publish_approved(St(),None,'run','2026-12-05'))
+class StudioTests(unittest.TestCase):
+    """Design system, beat-synced reel, music ranking and hashtag strategy."""
+    P={'topic':'TurnTag malware','category':'Cybersecurity','hook':'Malware that rewrites **factory controllers**',
+       'slides':[{'heading':'Malware that rewrites **factory controllers**','body':'A new strain targets the PLCs that run pumps.'},
+                 {'heading':'It hit **2,000 controllers** in 6 countries','body':'Researchers traced the campaign to exposed devices.'},
+                 {'heading':'It hides by **faking normal readings**','body':'Operators see healthy sensor values.'}]*2,
+       'reel_beats':['Malware that rewrites **factory controllers**','**2,000 controllers** hit in 6 countries','It **fakes normal readings**','Water plants are **the target**','Patches exist. **Few applied.**']}
+    def test_hashtags_are_built_from_a_strategy(self):
+        h=main.hashtags
+        tags=h.build(['#james webb','#Science','#follow4follow','#viral','#JamesWebb','exoplanets!','#2026','#'+'x'*40,7],'Space','Webb finds water')
+        self.assertEqual(tags[:2],['#JamesWebb','#Exoplanets'])  # story tags first: cleaned, bait/generic/duplicate/digit-only/over-long dropped
+        self.assertEqual(tags[-1],'#Space');self.assertEqual(len(tags),5);self.assertTrue(h.valid(tags))
+        self.assertTrue(set(tags[2:4])<=set(h.VOCAB['Space'][1]))  # two niche tags from the curated vocabulary
+        self.assertNotEqual(h.build([],'Space','Topic one')[:2],h.build([],'Space','Topic two!')[:2])  # rotated, so posts don't share one block
+        for cat in list(h.VOCAB)+['Unknown',None]:
+            for given in ([],None,'#AI, #Chips','#Space',['#Space','#space','#SPACE'],[None,{}]):
+                out=h.build(given,cat,'t');self.assertTrue(3<=len(out)<=5 and h.valid(out),(cat,given,out))
+        self.assertNotIn('#DataBreach',h.build([],'Cybersecurity','New phishing kit'));self.assertEqual(h.clean('AI'),'#AI');self.assertEqual(h.clean('#like4like'),'')
+        self.assertFalse(h.valid(['#Space','#space']));self.assertFalse(h.valid(['#deep space']));self.assertFalse(h.valid(['#A']*6))
+        ev=[{'url':'https://a.example/x'},{'url':'https://b.example/y'}]
+        p=main.validate({'topic':'Fixture','category':'AI','brand_fit':100,'caption':'Test','brief':['How it works: A.','The key number: B.','Still unknown: C.'],'slides':[{'heading':'Heading','body':'Text'}]*5,'hashtags':['#fyp','#OpenWeights','#Tech'],'evidence_ids':[0,1]},ev)
+        self.assertEqual(p['hashtags'][0],'#OpenWeights');self.assertEqual(p['hashtags'][-1],'#ArtificialIntelligence');self.assertTrue(3<=len(p['hashtags'])<=5)
+        self.assertLessEqual(len(main.caption(dict(p,sources=[],hashtags=['#'+'X'*30]*5))),main.IG_CAPTION_LIMIT)
+    def test_reel_is_cut_to_the_music_beat(self):
+        d=main.design
+        for per in (None,0.4686,0.375,0.6381,0.72):  # default grid, 128, 160, 94 and 83 BPM
+            p=dict(self.P,reel_sync={'period':per}) if per else dict(self.P)
+            per=per or d.BEAT;plan=d.plan(p);self.assertEqual(d.period(p),per)
+            self.assertEqual(plan[0]['frame'],0);self.assertIsNone(plan[-1]['text']);self.assertEqual(plan[0]['text'],self.P['hook'])
+            beat=0
+            for s in plan:  # every cut starts on a whole beat of the track, to the nearest frame, with no drift
+                self.assertEqual(s['beat'],beat);self.assertEqual(s['frame'],round(beat*per*d.FPS));self.assertGreaterEqual(s['beats'],2);beat+=s['beats']
+            self.assertTrue(9<=d.reel_seconds(p)<=16.1,(per,d.reel_seconds(p)))
+            self.assertAlmostEqual(d.reel_seconds(p),beat*per,delta=1/d.FPS)
+            hits=d.hits(p);self.assertEqual(hits[0],(0,0,0,5))  # the whole hook is on screen on frame 1
+            for f,k,a,b in hits[1:]:
+                on=f/d.FPS/(per/2);self.assertLess(abs(on-round(on))*per/2,0.5/d.FPS+1e-6)  # each text hit is on a beat or half-beat
+                self.assertLessEqual(f-plan[k]['frame'],plan[k]['frames']*0.55)  # ...and early enough to be read
+            for k,s in enumerate(plan[1:-1],1):  # the parts of a beat cover every word once, highlighted phrases unsplit
+                spans=[(a,b) for _,kk,a,b in hits if kk==k];toks=d.tokens(s['text'])
+                self.assertEqual([i for a,b in spans for i in range(a,b)],list(range(len(toks))))
+                self.assertFalse(any(toks[a][1] and toks[a-1][1] for a,_ in spans[1:]))
+        self.assertEqual(d.period({'reel_sync':{'period':'x'}}),d.BEAT);self.assertEqual(d.period({'reel_sync':{'period':5}}),d.BEAT)
+        long=dict(self.P,reel_beats=['a']+['Scientists found that ancient giant eagles hunted baboons']*5,reel_sync={'period':0.72})
+        self.assertLessEqual(d.reel_seconds(long),16.6)
+    def test_reel_frames_animate_inside_the_safe_strip(self):
+        d=main.design;p=dict(self.P,reel_beats=self.P['reel_beats'][:3]);plan=d.plan(p);n=0;first=None
+        for im in d.frames(p):
+            if n==0: first=im
+            if n==plan[1]['frame']: cut=im
+            if n==plan[1]['frame']-1: before=im
+            n+=1
+        self.assertEqual(n,sum(s['frames'] for s in plan));self.assertEqual(first.size,(d.W,d.OV_H))
+        text=lambda im: im.crop((0,d.REEL_TEXT_TOP-d.OV_TOP-40,d.W,d.OV_H)).getbbox()
+        self.assertIsNotNone(text(first));self.assertIsNotNone(text(cut));self.assertNotEqual(before.tobytes(),cut.tobytes())  # hook on frame 1; new text on the cut's own frame
+    def test_stat_lockup_only_shows_what_the_heading_says(self):
+        d=main.design
+        self.assertEqual(d.stat('It hit **2,000 controllers** in 6 countries'),('It hit','2,000','**controllers** in 6 countries'))
+        self.assertEqual(d.stat('Losses reached $4.5 billion last year')[1],'$4.5 billion');self.assertEqual(d.stat('Ice loss rose 40% in a decade')[1],'40%')
+        for h in ('Launched in 2024 from Florida','Siemens S7 devices were exposed','GPT-5 beats the older models','No number here at all','5G'):
+            self.assertIsNone(d.stat(h),h)
+        self.assertEqual(d.hook_text({'hook':'About 40% of reefs died','slides':[{'heading':'x'}]}),'About **40% of** reefs died')
+    def test_slides_render_at_the_limits_without_overflow_errors(self):
+        d=main.design;word='Pneumonoultramicroscopicsilicovolcanoconiosis'
+        p={'topic':'T','category':'Earth & Climate','hook':('Scientists discover **electromagnetically** odd '+word)[:70],
+           'slides':[{'heading':'x','body':'b '*77},{'heading':(word+' is **here** now ok')[:65],'body':'word '*31},{'heading':'It cost **$4.5 billion** in damage across the region ok','body':'“'+'q'*153+'”'},
+                     {'heading':'W'*60,'body':'M'*155},{'heading':'What a very long site name reports about it all','body':'x'}],
+           'image':{'credit':'A Very Long Photographer Name and Another Person on Unsplash via Somewhere Else'}}
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as t:
+            for photo in (None,Image.new('RGB',(900,400),(90,120,160)),Image.new('RGB',(400,900),(160,120,90))):
+                paths=d.carousel(p,Path(t),photo);self.assertEqual(len(paths),6)
+                for x in paths:
+                    with Image.open(x) as im: self.assertEqual(im.size,(d.W,d.H_POST))
+        im=Image.new('RGB',(400,300));y,size=d.rich(im,'word '*80,10,10,380,100,'body',40,20)  # hopeless fit: cut with an ellipsis, never an error
+        self.assertLessEqual(y,10+100+20);self.assertEqual(size,20)
+    def test_music_ranking_prefers_energy_and_a_clear_beat(self):
+        m=main.music;lib=m.library()
+        self.assertTrue(all(isinstance(t.get('pulse'),(int,float)) and 60<=t['bpm']<=180 for t in lib))  # every track was measured
+        for cat in main.CATEGORIES:
+            picks=m.pick_from_library([],cat)
+            self.assertTrue(picks,cat)
+            if cat not in m.CALM_OK: self.assertTrue(all(t['energy']>m.SLEEPY for t in picks),cat)
+        tech=m.pick_from_library(['upbeat electronic'],'Technology')
+        self.assertGreaterEqual(tech[0]['pulse'],m.MIN_PULSE);self.assertEqual(tech[0]['energy'],3)
+        fake=[dict(id=i,license='by',moods=['tech'],energy=e,pulse=pu) for i,e,pu in (('sleepy',1,0.9),('flat',3,0.05),('pulse',3,0.5),('mid',2,0.5))]
+        with patch.object(m,'library',return_value=fake):
+            self.assertEqual([t['id'] for t in m.pick_from_library(['tech'],'Technology')],['pulse','mid','flat'])  # beat first, then energy; sleepy never
+            self.assertEqual(m.pick_from_library(['tech'],'Technology',recent=['pulse'])[0]['id'],'mid')
+        with patch.object(m,'search',return_value=[{'url':'https://cdn.freesound.org/previews/1/a-hq.mp3','title':'calm ambient meditation music','license':'cc0','duration':60000},
+                                                   {'url':'https://cdn.freesound.org/previews/2/b-hq.mp3','title':'driving electronic beat music','license':'cc0','duration':60000}]):
+            self.assertEqual(m.candidates(['music'],12)[0]['title'],'driving electronic beat music')
+    @unittest.skipUnless(__import__('shutil').which('ffmpeg'),'needs FFmpeg')
+    def test_beat_analysis_and_mix_land_the_reel_on_the_beat(self):
+        import subprocess;m=main.music;per=0.46875;off=0.37  # 128 BPM, first beat 0.37 s in, quiet for the first 20 s
+        with tempfile.TemporaryDirectory() as t:
+            t=Path(t);click=t/'click.wav';ph=f'mod(t-{off}+10*{per},{per})'
+            subprocess.run(['ffmpeg','-loglevel','error','-y','-f','lavfi','-i',f"aevalsrc='(0.15+0.7*gte(t,20))*sin(2*PI*60*{ph})*exp(-25*{ph})+0.01*sin(2*PI*220*t)':s=22050:d=45",str(click)],check=True)
+            a=m.analyse(click,12)
+            self.assertAlmostEqual(a['period'],per,delta=per*0.004);self.assertGreater(a['pulse'],0.6);self.assertGreaterEqual(a['start'],19.5)  # the loud part
+            k=(a['start']-off)/per;self.assertLess(abs(k-round(k))*per,0.02)  # the start is on a beat (within 20 ms), not at phase 0
+            video=t/'v.mp4';out=t/'o.mp4'
+            subprocess.run(['ffmpeg','-loglevel','error','-y','-f','lavfi','-i','color=c=black:s=180x320:r=30:d=6','-c:v','libx264','-pix_fmt','yuv420p','-an',str(video)],check=True)
+            m.mix(video,click,6,out,a['start'])
+            lo,hi,_=m.onsets(out);o=[x+y for x,y in zip(lo,hi)];_,p2,first=m._comb(o,0,5,a['period'])
+            first=(first-m.BEAT_DELAY)%p2;self.assertLess(min(first,p2-first),0.025)  # in the final file a beat sits on the first frame
+            bed=m.synth(t/'bed.mp3',6);lo,hi,_=m.onsets(bed);o=[x+y for x,y in zip(lo,hi)];_,p3,f3=m._comb(o,0,6,m.DEFAULT_PERIOD)
+            f3=(f3-m.BEAT_DELAY)%p3;self.assertAlmostEqual(p3,m.DEFAULT_PERIOD,delta=0.004);self.assertLess(min(f3,p3-f3),0.025)  # the built-in bed is on the default grid
+    def test_music_is_chosen_before_the_reel_is_cut(self):
+        p={'category':'AI','slides':[{'heading':'One two three','body':'x'}]*4};found=(Path('t.mp3'),{'credit':'c','id':'x'})
+        with patch.dict('os.environ',{'MUSIC':'true'}), patch.object(main.music,'choose',return_value=found), patch.object(main.music,'analyse',return_value={'start':12.345,'period':0.4686,'bpm':128.0,'pulse':0.7}):
+            track,meta,sync=main.pick_music(p,Path('.'),True)
+            self.assertEqual(p['reel_sync']['period'],0.4686);self.assertEqual(main.design.period(p),0.4686);self.assertEqual(sync['start'],12.345)
+            q=dict(p,reel_sync={'period':0.5});_,_,s2=main.pick_music(q,Path('.'),True,cut=True)  # an existing reel keeps its grid; the track is nudged to it
+            self.assertEqual(q['reel_sync']['period'],0.5);self.assertAlmostEqual(s2['tempo'],0.4686/0.5,places=4)
+            q=dict(p,reel_sync={'period':0.7});_,_,s3=main.pick_music(q,Path('.'),True,cut=True);self.assertEqual(s3['tempo'],1.0)  # too far apart: left alone
+        with patch.dict('os.environ',{'MUSIC':'false'}):
+            track,meta,sync=main.pick_music(p,Path('.'),False);self.assertIsNone(track);self.assertEqual(p['reel_sync']['period'],main.music.DEFAULT_PERIOD)
+    def test_cloud_checkout_includes_every_module_and_font(self):
+        root=Path(main.__file__).parent;listed=(root/'.github/workflows/daily.yml').read_text(encoding='utf-8')
+        for mod in ('main','store','media','review','images','music','credits','design','hashtags'): self.assertIn(f'\n            {mod}.py\n',listed.replace('\r',''),mod)
+        self.assertIn('fonts/',listed);self.assertTrue((root/'fonts/Anton-Regular.ttf').exists() and (root/'fonts/Anton-OFL.txt').exists())
+        self.assertEqual(Path(main.design.font(40,'display').path).name,'Anton-Regular.ttf')
 if __name__=='__main__': unittest.main()

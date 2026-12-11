@@ -130,10 +130,33 @@ Supabase project from pausing.
   headline, a 1-2 sentence summary with key phrases in bold, linked sources, credits and the channel tag.
 - **Instagram**: emoji headline, 2-3 short lines, a question to invite comments, source names, credits,
   a follow line and 3-5 hashtags. 5 slides with short text (heading <= 55, body <= 120 characters).
+- **Hashtags** (`hashtags.py`): built by code, not left to the AI. Each post gets 1-2 story tags from the
+  writer (the named subject, cleaned to CamelCase), 2 niche tags from a curated per-category vocabulary
+  (rotated by story so posts don't repeat one block) and the category's broad tag: 3-5 in total, which is
+  Instagram's own guidance. Engagement bait (#follow4follow, #viral, #fyp...), generic filler, duplicates,
+  digit-only and over-long tags are dropped. A bad tag never blocks a post.
+- **Hooks**: the cover/reel hook is written to stop the scroll (a startling number, a contradiction, the
+  stake for the reader) but must be literally true and paid off by the slides; the fact-check reviews it
+  like every other line (see `editorial.md`).
+- **Slide design** (`design.py`): 1080x1350. Cover: graded photo, huge condensed-caps hook (Anton) with the
+  key words on a lime marker, one-line deck. Inner slides share one grid (index/category row, heading,
+  rule, body, progress footer) in three layouts: a colour photo panel, a full-bleed duotone crop, and a
+  giant stat lock-up whenever the heading contains a number (only the heading's own words are shown).
+  Each slide uses a different crop of the cover photo; film grain and a vignette tie them together. The
+  end slide asks for send/save/follow. Over-long text shrinks, then is cut with an ellipsis: it never
+  fails the run.
+- **Reel** (`design.py`, 1080x1920, 30 fps, 10-16 s): the soundtrack is chosen and analysed FIRST
+  (`music.analyse`: tempo, beat positions and the strongest stretch, with FFmpeg and plain Python, no
+  extra dependency). The reel is then cut to that beat grid: every cut starts on a beat and lasts a whole
+  number of beats, text lands in parts on beats/half-beats with a 3-frame slam, the background whips to
+  a new crop of the photo and flashes on each cut and pulses on every beat. The track starts on the
+  chosen beat, sample-accurately. The hook is complete on frame 1. The grid is saved in the package
+  (`reel_sync`). `mode: refresh-audio` cannot re-cut an existing reel, so it nudges the new track's tempo
+  (at most 8%) to the reel's grid; if the tempi are further apart the cuts will not sit on that track's beat.
 - **Images**: NASA's public-domain library first for space/physics/Earth stories (NASA-only credits),
   then Openverse (CC0/CC BY). Minimum 1000x900 px so covers stay sharp; the AI judge (Gemini sees
   thumbnails) rejects people, logos, text-heavy or off-topic images. The cover shows the photo vivid with
-  the text on a gradient; inner slides use the same photo blurred. Gemini image generation is not
+  the text on a gradient; inner slides use their own crops of the same photo (colour panel or duotone). Gemini image generation is not
   available on the free tier (HTTP 429). AI illustrations come from FLUX on **Cloudflare Workers AI**
   (free plan: 10,000 Neurons/day, ~100 per image; over the limit requests fail, never billed). Policy
   (`IMAGE_SOURCE=auto`): a real NASA photo for space/physics/Earth stories when one fits, otherwise a
@@ -233,7 +256,7 @@ When a guard trips, the run stops with `QuotaExceeded` and resumes automatically
 | Supabase Edge Functions | 500,000 invocations/month, 150 s wall clock, 2 s CPU per request, 100 functions on Free | One invocation per button tap. [pricing](https://supabase.com/pricing), [limits](https://supabase.com/docs/guides/functions/limits) |
 | Telegram Bot API | Free | Webhook replies can carry one API call (used to answer the tap). [docs](https://core.telegram.org/bots/api#making-requests-when-getting-updates) |
 | Openverse API | No key needed; measured anonymous limits 100 requests/minute, 1,000/day (response headers, 2026-11-30) | Up to 3 searches per draft (2–3 AI-suggested queries); candidates are ranked by title/tag match to the story, then the AI picks one (Gemini sees thumbnails) or rejects all, in which case the built-in artwork is used. Only `cc0`, `pdm` and `by` licences are requested; the credit goes on the cover slide and in the caption. |
-| Reel music | 1) a curated library of 20 Kevin MacLeod tracks on Wikimedia Commons (`music_library.json`, CC BY 3.0, credited), matched to the story's mood and niche and rotated so recent tracks aren't repeated; the reel starts at the track's most energetic section. 2) otherwise Openverse audio search (Freesound/Wikimedia, CC0/CC BY). 3) otherwise an original generated ambient pad. Every reel has audio, loudness-normalised. Instagram's own trending-music library can't be used through the API, and uploading copyrighted songs gets reels muted. |
+| Reel music | 1) a curated library of 42 Kevin MacLeod tracks on Wikimedia Commons (`music_library.json`, CC BY 3.0, credited), each with its measured tempo (`bpm`) and beat clarity (`pulse`, 0-1). Tracks are matched to the story's mood and niche, then ranked for energy and above all a clear beat; sleepy tracks (energy 1) are never used outside Health & Mind, and recent tracks aren't repeated. The reel is cut to the chosen track's beat and starts on a strong beat of its most energetic stretch. 2) otherwise Openverse audio search (Freesound/Wikimedia, CC0/CC BY). 3) otherwise an original generated pulse bed (kick, hats, bass, arpeggio at exactly 120 BPM, which is also the reel's default grid). Open-search results are ranked up for drive words (beat, driving, upbeat...) and down for ambient/calm ones. Every reel has audio, loudness-normalised in two passes to -14 LUFS (one fixed gain, so the track keeps its punch), with a 30 ms fade in and a short fade out. Instagram's own trending-music library can't be used through the API, and uploading copyrighted songs gets reels muted. |
 | Instagram API | 100 API-published posts per rolling 24 h (the carousel section of the same page says 50) | `content_publishing_limit` is checked before every publish. [docs](https://developers.facebook.com/docs/instagram-platform/content-publishing/) |
 | Vercel Hobby / Netlify Free | Optional dashboard hosting only | Vercel Hobby has historically been limited to personal, non-commercial use; the current Hobby page did not state this, so treat it as unconfirmed and check before commercial use. Netlify Free: 300 credits; commercial use and overage behaviour not confirmed. |
 
@@ -242,7 +265,7 @@ When a guard trips, the run stops with `QuotaExceeded` and resumes automatically
 - **Admin dashboard (Vercel/Netlify):** not included. If you build one, read data through a
   server-side function that holds the secret key, or add narrowly scoped RLS policies for an
   authenticated admin user. Never ship `SUPABASE_SECRET_KEY` to the browser.
-- **Playwright / TTS:** not used. Slides are rendered with Pillow and reels are silent, which keeps
+- **Playwright / TTS:** not used. Slides are rendered with Pillow, reels with Pillow + FFmpeg (no voiceover), which keeps
   installs fast.
 
 ## 8. Local fallback

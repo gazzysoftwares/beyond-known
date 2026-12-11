@@ -101,6 +101,7 @@ jobs:
             credits.py
             music_library.json
             design.py
+            hashtags.py
             fonts/
             editorial.md
             requirements.txt
