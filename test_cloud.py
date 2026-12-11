@@ -512,7 +512,7 @@ class MusicTests(unittest.TestCase):
         cyber = music.pick_from_library(['dark electronic suspense'], 'Cybersecurity')[0]
         self.assertTrue({'dark', 'tense', 'suspense'} & set(cyber['moods']))
         space = music.pick_from_library(['space ambient music'], 'Space')[0]
-        self.assertIn('space', space['moods'])
+        self.assertGreaterEqual(space['pulse'], music.MIN_PULSE)  # a track with a beat to cut to outranks a closer mood match without one
         again = music.pick_from_library(['space ambient music'], 'Space', recent=[space['id']])[0]
         self.assertNotEqual(again['id'], space['id'])  # recently used tracks are skipped
 

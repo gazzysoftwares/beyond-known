@@ -218,7 +218,9 @@ class StudioTests(unittest.TestCase):
         for cat in list(h.VOCAB)+['Unknown',None]:
             for given in ([],None,'#AI, #Chips','#Space',['#Space','#space','#SPACE'],[None,{}]):
                 out=h.build(given,cat,'t');self.assertTrue(3<=len(out)<=5 and h.valid(out),(cat,given,out))
-        self.assertNotIn('#DataBreach',h.build([],'Cybersecurity','New phishing kit'));self.assertEqual(h.clean('AI'),'#AI');self.assertEqual(h.clean('#like4like'),'')
+        self.assertNotIn('#DataBreach',h.build([],'Cybersecurity','New phishing kit'));self.assertFalse({'#Neuroscience','#BrainScience','#Psychology'}&set(h.build([],'Health & Mind','New malaria vaccine trial')))
+        self.assertEqual([h.clean(t) for t in ('#Tigers','#Antiviral','#MarsExplorer','#GoViral','#FollowMe','#explorepage')],['#Tigers','#Antiviral','#MarsExplorer','','',''])
+        self.assertEqual(h.clean('AI'),'#AI');self.assertEqual(h.clean('#like4like'),'')
         self.assertFalse(h.valid(['#Space','#space']));self.assertFalse(h.valid(['#deep space']));self.assertFalse(h.valid(['#A']*6))
         ev=[{'url':'https://a.example/x'},{'url':'https://b.example/y'}]
         p=main.validate({'topic':'Fixture','category':'AI','brand_fit':100,'caption':'Test','brief':['How it works: A.','The key number: B.','Still unknown: C.'],'slides':[{'heading':'Heading','body':'Text'}]*5,'hashtags':['#fyp','#OpenWeights','#Tech'],'evidence_ids':[0,1]},ev)
@@ -260,7 +262,8 @@ class StudioTests(unittest.TestCase):
         d=main.design
         self.assertEqual(d.stat('It hit **2,000 controllers** in 6 countries'),('It hit','2,000','**controllers** in 6 countries'))
         self.assertEqual(d.stat('Losses reached $4.5 billion last year')[1],'$4.5 billion');self.assertEqual(d.stat('Ice loss rose 40% in a decade')[1],'40%')
-        for h in ('Launched in 2024 from Florida','Siemens S7 devices were exposed','GPT-5 beats the older models','No number here at all','5G'):
+        self.assertEqual(d.stat('Only 3 of them survived')[1],'3')
+        for h in ('Launched in 2024 from Florida','Siemens S7 devices were exposed','GPT-5 beats the older models','No number here at all','5G','Artemis 3 will land two astronauts','A Windows 11 update breaks printers'):
             self.assertIsNone(d.stat(h),h)
         self.assertEqual(d.hook_text({'hook':'About 40% of reefs died','slides':[{'heading':'x'}]}),'About **40% of** reefs died')
     def test_slides_render_at_the_limits_without_overflow_errors(self):
@@ -284,11 +287,14 @@ class StudioTests(unittest.TestCase):
             picks=m.pick_from_library([],cat)
             self.assertTrue(picks,cat)
             if cat not in m.CALM_OK: self.assertTrue(all(t['energy']>m.SLEEPY for t in picks),cat)
+            self.assertGreaterEqual(picks[0]['pulse'],m.MIN_PULSE,cat)  # every niche opens on a track with a real beat
         tech=m.pick_from_library(['upbeat electronic'],'Technology')
         self.assertGreaterEqual(tech[0]['pulse'],m.MIN_PULSE);self.assertEqual(tech[0]['energy'],3)
         fake=[dict(id=i,license='by',moods=['tech'],energy=e,pulse=pu) for i,e,pu in (('sleepy',1,0.9),('flat',3,0.05),('pulse',3,0.5),('mid',2,0.5))]
         with patch.object(m,'library',return_value=fake):
             self.assertEqual([t['id'] for t in m.pick_from_library(['tech'],'Technology')],['pulse','mid','flat'])  # beat first, then energy; sleepy never
+            fake.append(dict(id='moody',license='by',moods=['tech','dark','tense','cyber','suspense','driving'],energy=3,pulse=0.1));fake.append(dict(id='beat',license='by',moods=['dark'],energy=2,pulse=0.4))
+            self.assertEqual(m.pick_from_library(['dark tense suspense'],'Cybersecurity')[0]['id'],'beat')  # no mood match outvotes a missing beat
             self.assertEqual(m.pick_from_library(['tech'],'Technology',recent=['pulse'])[0]['id'],'mid')
         with patch.object(m,'search',return_value=[{'url':'https://cdn.freesound.org/previews/1/a-hq.mp3','title':'calm ambient meditation music','license':'cc0','duration':60000},
                                                    {'url':'https://cdn.freesound.org/previews/2/b-hq.mp3','title':'driving electronic beat music','license':'cc0','duration':60000}]):

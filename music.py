@@ -123,8 +123,8 @@ def library():
 
 def pick_from_library(moods, category, recent=()):
     """Best curated tracks for the story: mood words from the AI plus the niche's typical moods, then
-    ranked for what a short reel needs: energy, and above all a clear beat to cut to (`pulse`, measured
-    per track with analyse(); see MIN_PULSE). Sleepy tracks are left out; tracks used recently are
+    ranked for what a short reel needs. A clear beat to cut to comes first (`pulse`, measured per track
+    with analyse(): any fitting track at or above MIN_PULSE beats every one below it), then mood fit, energy and pulse together. Sleepy tracks are left out; tracks used recently are
     skipped so the channel doesn't repeat itself."""
     want = words(' '.join(moods or [])) | set(CATEGORY_TAGS.get(category, ['upbeat', 'electronic', 'driving']))
     calm = category in CALM_OK
@@ -137,8 +137,8 @@ def pick_from_library(moods, category, recent=()):
         fit = 3 * len(want & tags) + len(set(CATEGORY_TAGS.get(category, [])) & tags)
         if not fit: continue
         drive = (0 if calm else 2 * (energy - 2)) + 8 * pulse + (2 if pulse >= MIN_PULSE else 0)  # a 12-second reel needs momentum
-        scored.append((fit + drive, pulse, energy, t))
-    scored.sort(key=lambda x: (-x[0], -x[1], -x[2]))
+        scored.append((pulse >= MIN_PULSE, fit + drive, pulse, energy, t))
+    scored.sort(key=lambda x: (-x[0], -x[1], -x[2], -x[3]))
     return [t for *_, t in scored][:4]
 
 

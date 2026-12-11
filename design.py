@@ -300,6 +300,8 @@ def credit_line(p):
 
 
 NUMBER = re.compile(r'[$€£~≈<>]?\d[\d,.]*(?:%|[x×+]|bn|[MB]|°[CF]?)?')
+OPENERS = {'only', 'just', 'about', 'over', 'nearly', 'almost', 'around', 'the', 'all', 'these', 'those', 'in', 'at', 'after', 'under', 'up', 'some', 'it', 'for', 'with',
+           'now', 'and', 'but', 'by', 'on', 'of', 'to', 'from', 'within', 'every', 'each', 'another', 'its', 'their', 'our', 'your', 'a', 'an', 'when', 'while', 'then'}
 SCALE_WORDS = {'thousand', 'million', 'billion', 'trillion', 'percent'}
 
 
@@ -331,6 +333,10 @@ def stat(heading):
     toks = tokens(heading)
     idx = [i for i, (w, _) in enumerate(toks) if _is_number(w)]
     if not idx or len(toks) < 3: return None
+    named = lambda k: (k > 0 and not toks[k][1] and re.fullmatch(r'\d{1,2}', toks[k][0].rstrip('.,;:!?')) and toks[k - 1][0][:1].isupper()
+                       and toks[k - 1][0].lower() not in OPENERS)
+    idx = [k for k in idx if not named(k)]  # 'Artemis 3', 'Windows 11': part of a name, not a count
+    if not idx: return None
     i = next((k for k in idx if toks[k][1]), idx[0]); j = i + 1
     num = toks[i][0].rstrip('.,;:!?')
     if j < len(toks) and toks[j][0].lower().rstrip('.,;:!?') in SCALE_WORDS: num += ' ' + toks[j][0].rstrip('.,;:!?'); j += 1

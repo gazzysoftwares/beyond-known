@@ -22,24 +22,28 @@ VOCAB = {  # category -> (broad tag, niche tags)
     'Space': ('#Space', ['#Astronomy', '#SpaceExploration', '#Astrophysics', '#SpaceNews', '#Cosmos', '#SpaceScience']),
     'Physics': ('#Physics', ['#ScienceNews', '#PhysicsNews', '#ScienceExplained', '#PhysicsLovers', '#ScienceDaily']),
     'Biology': ('#Biology', ['#ScienceNews', '#LifeSciences', '#NatureScience', '#ScienceExplained', '#Evolution']),
-    'Health & Mind': ('#Neuroscience', ['#Psychology', '#BrainScience', '#HealthScience', '#ScienceNews', '#MedicalResearch']),
-    'Earth & Climate': ('#Climate', ['#EarthScience', '#ClimateScience', '#Environment', '#ScienceNews', '#PlanetEarth']),
+    'Health & Mind': ('#HealthScience', ['#Psychology', '#Neuroscience', '#BrainScience', '#ScienceNews', '#MedicalResearch', '#ScienceExplained']),
+    'Earth & Climate': ('#EarthScience', ['#ClimateScience', '#Climate', '#Environment', '#ScienceNews', '#PlanetEarth', '#ScienceExplained']),
     'Math': ('#Math', ['#Mathematics', '#MathFacts', '#ScienceExplained', '#STEM', '#ScienceNews']),
     'AI': ('#ArtificialIntelligence', ['#AI', '#MachineLearning', '#AINews', '#TechNews', '#FutureTech']),
     'Technology': ('#Technology', ['#TechNews', '#Innovation', '#FutureTech', '#Engineering', '#TechExplained']),
     'Cybersecurity': ('#CyberSecurity', ['#InfoSec', '#DataBreach', '#CyberAttack', '#OnlineSafety', '#TechNews']),
 }
 DEFAULT = ('#Science', ['#ScienceNews', '#ScienceExplained', '#STEM', '#ScienceDaily', '#Discovery'])
-# Tags that are true of every story in the category only: '#DataBreach' and '#CyberAttack' describe an event, so
-# they are offered to the rotation only when the story's own words say so.
+# A niche tag must be true of the story it is put on: tags that name a sub-field or an event ('#DataBreach',
+# '#Neuroscience', '#ClimateScience') are offered to the rotation only when the story's own words say so.
 CONDITIONAL = {'#DataBreach': r'breach|leak|stolen|exposed', '#CyberAttack': r'attack|hack|ransomware|malware|exploit',
                '#Evolution': r'evol|fossil|ancest|species', '#MachineLearning': r'model|train|learning|neural',
-               '#MedicalResearch': r'trial|patient|drug|treatment|disease|clinical|medical', '#Psychology': r'psycholog|behaviou?r|mind|mental|memory|emotion'}
+               '#MedicalResearch': r'trial|patient|drug|treatment|disease|clinical|medical|vaccine', '#Psychology': r'psycholog|behaviou?r|mind|mental|memory|emotion',
+               '#Neuroscience': r'brain|neuro|nerve|cognit|memory|sleep', '#BrainScience': r'brain|neuro|cognit|memory',
+               '#ClimateScience': r'climate|warming|emission|carbon|temperature|ice|sea level', '#Climate': r'climate|warming|emission|carbon|heat',
+               '#Environment': r'pollut|forest|ocean|wildlife|plastic|emission|climate|ecosystem|river|reef', '#Astrophysics': r'star|galax|black hole|neutron|supernova|cosm|dark matter',
+               '#SpaceExploration': r'mission|launch|rover|probe|spacecraft|astronaut|lander|rocket|orbit', '#AINews': r'.'}
 GENERIC = {'science', 'tech', 'technology', 'news', 'facts', 'fact', 'didyouknow', 'knowledge', 'learn', 'education', 'interesting',
            'amazing', 'beyondknown', 'sciencefacts', 'daily', 'world', 'research', 'study', 'new', 'discovery', 'stem'}
-BANNED = re.compile(r'follow|like4|likes?for|l4l|f4f|s4s|tagsfor|instagood|instadaily|instalike|picoftheday|photooftheday|'
-                    r'viral|fyp|foryou|explore|trending|reels?$|igers|comment4|share4|giveaway|repost|shoutout|'
-                    r'^(love|cute|happy|fun|me|life|beautiful|nofilter|tbt|ootd|selfie|follow|like)$', re.I)
+BANNED = re.compile(r'follow(4|for|me|back|train)|^follow|like4|likes?for|l4l|f4f|s4s|tagsfor|instagood|instadaily|instalike|picoftheday|photooftheday|'
+                    r'^(go(ing|es)?)?viral(post|video|reels?)?$|^fyp|foryou|^explore(page)?$|explorepage|^trending|trending(now)?$|^(insta)?reels?$|^(insta)?igers|'
+                    r'comment4|share4|giveaway|^repost|shoutout|^(love|cute|happy|fun|me|life|beautiful|nofilter|tbt|ootd|selfie|like)$', re.I)
 
 
 def clean(tag):
@@ -72,6 +76,7 @@ def build(tags, category='', topic=''):
         if t and t.lower() not in house and t[1:].lower() not in GENERIC and len(out) < STORY_TAGS: add(t)
     text = str(topic or '').lower()
     pool = [t for t in niche if t not in CONDITIONAL or re.search(CONDITIONAL[t], text)]
+    pool = pool or ['#ScienceNews', '#ScienceExplained']
     start = sum(map(ord, str(topic or ''))) % len(pool)
     for t in (pool[start:] + pool[:start])[:2]: add(t)
     add(broad)
