@@ -1,12 +1,14 @@
-"""Free background music for reels (Openverse audio search, no key, no cost).
+"""Free background music for reels, and the beat analysis the reel is cut to.
 
 Only CC0, public-domain and CC BY tracks are used (credited in the caption), and only from hosts
 that allow direct downloads to identified clients: Freesound (HQ MP3 previews) and Wikimedia
-Commons. Jamendo refuses automated downloads, so it is not used. Instrumental tracks are preferred
-so the music never competes with reading the slides. Any failure means a silent reel, as before.
+Commons. Jamendo refuses automated downloads, so it is not used. Instrumental tracks with energy and
+a clear beat are preferred: analyse() finds the beat of the chosen track (tempo, beat positions, the
+strongest stretch) with FFmpeg and plain Python, design.py cuts the reel to that grid, and mix() starts
+the track on the chosen beat. Without a usable track the reel gets the built-in pulse bed (synth()).
 """
 from __future__ import annotations
-import logging, os, re, tempfile, time
+import logging, math, os, re, tempfile, time
 from pathlib import Path
 from urllib.parse import urlparse
 import requests
@@ -20,12 +22,14 @@ UA = {'User-Agent': 'BeyondKnownEditorial/1.0 (+https://t.me/thebeyondknown; one
 MAX_BYTES = 15 * 1024 * 1024
 # Speech, singing and sound effects make a poor reading bed.
 AVOID = re.compile(r'\b(vocals?|voice|singing|sung|lyrics|rap|speech|spoken|podcast|narration|talk|scream|laugh|applause|crowd|siren|alarm|explosion)\b', re.I)
+DRIVE = {'upbeat', 'energetic', 'driving', 'beat', 'drums', 'percussion', 'pulse', 'rhythmic', 'groove', 'action', 'epic', 'electronic', 'synthwave', 'techno', 'edm', 'trailer'}
+DULL = {'ambient', 'calm', 'relaxing', 'meditation', 'sleep', 'drone', 'slow', 'peaceful', 'lullaby', 'soothing', 'atmosphere', 'background'}
 MOODS = {  # niche -> default searches when the AI gives no mood
     'Space': ['epic cinematic music', 'space cinematic'], 'Cybersecurity': ['dark electronic music', 'suspense synth'],
     'AI': ['futuristic electronic music', 'driving electronic'], 'Technology': ['upbeat electronic', 'electronic beat'],
-    'Physics': ['mysterious electronic', 'cinematic'], 'Math': ['curious electronic', 'mystery'],
+    'Physics': ['mysterious electronic beat', 'cinematic pulse'], 'Math': ['curious electronic beat', 'mystery pulse'],
     'Biology': ['adventurous percussion', 'uplifting cinematic'], 'Earth & Climate': ['dramatic cinematic', 'intense orchestral'],
-    'Health & Mind': ['calm piano', 'relaxing ambient music'],
+    'Health & Mind': ['hopeful uplifting instrumental', 'inspiring piano beat'],
 }
 
 
@@ -72,7 +76,8 @@ def candidates(moods, seconds):
             if r.get('license') not in LICENSES or AVOID.search(describe(r)) or not 15 <= dur <= 900: continue
             seen.add(url)
             text = words(describe(r))
-            score = 3 * len(want & text) + 2 * bool({'music', 'ambient', 'instrumental', 'soundtrack', 'piano', 'cinematic'} & text) + (dur >= seconds) + 0.5 * (r.get('license') in ('cc0', 'pdm'))  # no attribution needed
+            score = (3 * len(want & text) + 2 * bool({'music', 'instrumental', 'soundtrack', 'cinematic', 'electronic', 'beat', 'loop'} & text) + (dur >= seconds)
+                     + 0.5 * (r.get('license') in ('cc0', 'pdm')) + len(DRIVE & text) - 2 * len(DULL & text))  # cc0/pdm: no attribution needed
             out.append(dict(r, _query=q, _score=score))
     out.sort(key=lambda r: -r['_score'])
     return out
@@ -99,13 +104,14 @@ def download(url, folder):
 
 LIBRARY_FILE = Path(__file__).with_name('music_library.json')
 CATEGORY_TAGS = {  # reels are short and fast: each niche leans to music with drive
-    'Space': ['space', 'epic', 'cinematic', 'grand', 'wonder'], 'Cybersecurity': ['dark', 'tense', 'cyber', 'driving', 'suspense'],
+    'Space': ['space', 'epic', 'cinematic', 'grand', 'wonder', 'discovery', 'futuristic'], 'Cybersecurity': ['dark', 'tense', 'cyber', 'driving', 'suspense'],
     'AI': ['ai', 'electronic', 'futuristic', 'driving', 'tech'], 'Technology': ['tech', 'electronic', 'upbeat', 'modern', 'driving'],
-    'Physics': ['physics', 'mysterious', 'wonder', 'curious', 'cinematic'], 'Math': ['math', 'curious', 'thoughtful', 'mystery'],
-    'Biology': ['biology', 'discovery', 'nature', 'adventurous', 'uplifting'], 'Earth & Climate': ['climate', 'dramatic', 'serious', 'intense'],
-    'Health & Mind': ['mind', 'health', 'calm', 'reflective', 'hopeful'],
+    'Physics': ['physics', 'mysterious', 'wonder', 'curious', 'cinematic', 'discovery'], 'Math': ['math', 'curious', 'thoughtful', 'mystery', 'electronic'],
+    'Biology': ['biology', 'discovery', 'nature', 'adventurous', 'uplifting'], 'Earth & Climate': ['climate', 'dramatic', 'serious', 'intense', 'driving'],
+    'Health & Mind': ['mind', 'health', 'hopeful', 'uplifting', 'inspiring', 'reflective'],
 }
-CALM_OK = {'Health & Mind'}  # the only niche where a slow track is the better fit
+CALM_OK = {'Health & Mind'}  # the only niche where a gentle track may be the better fit (a sleepy one never is)
+SLEEPY = 1  # library energy level that is never laid under a reel outside CALM_OK
 
 
 def library():
@@ -116,19 +122,24 @@ def library():
 
 
 def pick_from_library(moods, category, recent=()):
-    """Best curated track for the story: mood words from the AI plus the niche's typical moods;
-    tracks used recently are skipped so the channel doesn't repeat itself."""
-    want = words(' '.join(moods or [])) | set(CATEGORY_TAGS.get(category, ['calm', 'ambient']))
+    """Best curated tracks for the story: mood words from the AI plus the niche's typical moods, then
+    ranked for what a short reel needs: energy, and above all a clear beat to cut to (`pulse`, measured
+    per track with analyse(); see MIN_PULSE). Sleepy tracks are left out; tracks used recently are
+    skipped so the channel doesn't repeat itself."""
+    want = words(' '.join(moods or [])) | set(CATEGORY_TAGS.get(category, ['upbeat', 'electronic', 'driving']))
+    calm = category in CALM_OK
     scored = []
     for t in library():
         if t.get('id') in recent or t.get('license') not in LICENSES: continue
+        energy, pulse = t.get('energy', 2), float(t.get('pulse') or 0)
+        if energy <= SLEEPY and not calm: continue
         tags = set(t.get('moods') or [])
         fit = 3 * len(want & tags) + len(set(CATEGORY_TAGS.get(category, [])) & tags)
-        energy = t.get('energy', 2)
-        bonus = 0 if category in CALM_OK else 2 * (energy - 2)  # a 12-second reel needs momentum
-        scored.append((fit + bonus if fit else 0, energy, t))
-    scored.sort(key=lambda x: (-x[0], -x[1]))
-    return [t for score, _, t in scored if score > 0][:3]
+        if not fit: continue
+        drive = (0 if calm else 2 * (energy - 2)) + 8 * pulse + (2 if pulse >= MIN_PULSE else 0)  # a 12-second reel needs momentum
+        scored.append((fit + drive, pulse, energy, t))
+    scored.sort(key=lambda x: (-x[0], -x[1], -x[2]))
+    return [t for *_, t in scored][:4]
 
 
 def choose(moods, category, seconds, folder, recent=()):
@@ -148,9 +159,9 @@ def choose(moods, category, seconds, folder, recent=()):
 
 def search_choose(moods, category, seconds, folder):
     """Open search (Freesound/Wikimedia) when the library has nothing suitable."""
-    moods = [re.sub(r'[^\w\s-]', '', m)[:40] for m in (moods or []) if isinstance(m, str) and m.strip()][:2] + MOODS.get(category, ['ambient music'])
+    moods = [re.sub(r'[^\w\s-]', '', m)[:40] for m in (moods or []) if isinstance(m, str) and m.strip()][:2] + MOODS.get(category, ['upbeat electronic'])
     pool = [c for c in candidates(moods, seconds) if c['_score'] >= 2][:3]
-    if not pool:  # widen the search before giving up: any calm instrumental bed beats silence
+    if not pool:  # widen the search before giving up
         pool = [c for c in candidates(BROAD, seconds) if c['_score'] >= 2][:3]
     for r in pool:
         try: path = download(r['url'], folder)
@@ -164,7 +175,7 @@ def search_choose(moods, category, seconds, folder):
     LOG.info('No suitable openly licensed music found'); return None
 
 
-BROAD = ['ambient music', 'calm instrumental music', 'cinematic ambient']
+BROAD = ['upbeat electronic music', 'driving cinematic music', 'electronic beat instrumental']
 
 
 def best_start(path, seconds):
@@ -186,28 +197,166 @@ def best_start(path, seconds):
     return round(max(0.0, pts[best_i][0] - 0.4), 1)  # M is a 400 ms window ending at t
 
 
-def synth(path, seconds):
-    """An original, licence-free ambient pad (generated here, so no credit or copyright question): a soft
-    A-major chord with slow tremolo, low-passed, used when no suitable track can be found."""
+BEAT_RATE = 200       # onset-envelope samples per second (5 ms steps; a video frame is 33 ms)
+BEAT_DELAY = 0.012    # the envelope filters report a hit this much late (measured with a click track)
+PERIODS = (0.36, 0.72)  # beat length searched, in seconds: 83-167 BPM (faster or slower tempi fold into it)
+DEFAULT_PERIOD = 0.5  # 120 BPM: the built-in bed, and the grid when a track has no usable pulse
+MIN_PULSE = 0.2       # below this the "beat" is guesswork: the track has no steady pulse to cut to
+
+
+def onsets(path, limit=150.0):
+    """Onset-strength curve of the first `limit` seconds, BEAT_RATE values per second, as (kick band,
+    everything above it). FFmpeg does the signal work (band split, rectify, smooth, decimate), so no
+    audio library is needed: a value is high where that band suddenly gets louder, i.e. on a hit."""
+    import array, subprocess
+    band = lambda f: f'{f},aeval=abs(val(0)):c=same,lowpass=f=30,aresample={BEAT_RATE},aformat=sample_fmts=flt:channel_layouts=mono'
+    raw = subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-t', f'{limit:.1f}', '-i', str(path), '-filter_complex',
+                          f"[0:a]aformat=channel_layouts=mono,aresample=8000,asplit[a][b];[a]{band('lowpass=f=160')}[lo];"
+                          f"[b]{band('highpass=f=160')}[hi];[lo][hi]amerge=inputs=2[o]", '-map', '[o]', '-f', 'f32le', '-'],
+                         capture_output=True, timeout=120, check=True).stdout
+    env = array.array('f'); env.frombytes(raw[:len(raw) // 8 * 8])
+    out = []
+    for ch in (0, 1):
+        e = [math.log1p(600 * max(0.0, v)) for v in env[ch::2]]
+        o = [0.0, 0.0] + [max(0.0, e[i] - e[i - 2]) for i in range(2, len(e))]
+        mean = sum(o) / max(1, len(o)) or 1.0
+        out.append([v / mean for v in o])
+    level = [a + b for a, b in zip(env[0::2], env[1::2])]
+    return out[0], out[1], level
+
+
+def _tempo(o):
+    """Beat length in seconds from the curve's self-similarity (a steady pulse repeats every beat)."""
+    lo, hi = round(PERIODS[0] * BEAT_RATE), round(PERIODS[1] * BEAT_RATE)
+    n = len(o)
+    def ac(lag):
+        return sum(o[i] * o[i + lag] for i in range(0, n - lag, 2)) / max(1, (n - lag) // 2)
+    best, best_lag = -1.0, round(DEFAULT_PERIOD * BEAT_RATE)
+    for lag in range(lo, hi + 1):
+        score = ac(lag) + 0.5 * ac(2 * lag)
+        if score > best: best, best_lag = score, lag
+    return best_lag / BEAT_RATE
+
+
+def _comb(o, t0, t1, period):
+    """Fit a steady beat grid to the curve between t0 and t1: (score, exact beat length, time of a beat)."""
+    a, b = max(0, round(t0 * BEAT_RATE)), min(len(o), round(t1 * BEAT_RATE))
+    sm = [0.0] * len(o)
+    for i in range(max(2, a), min(len(o) - 2, b)):  # +-10 ms tolerance around each grid point
+        sm[i] = o[i] + 0.6 * (o[i - 1] + o[i + 1]) + 0.2 * (o[i - 2] + o[i + 2])
+    best = (-1.0, period, t0)
+    for k in range(-40, 41):
+        per = period * (1 + k * 0.001) * BEAT_RATE
+        for ph in range(int(per) + 1):
+            s, x = 0.0, a + ph
+            while x < b - 1:
+                s += sm[int(x + 0.5)]; x += per
+            s /= max(1.0, (b - a) / per)
+            if s > best[0]: best = (s, per / BEAT_RATE, (a + ph) / BEAT_RATE)
+    return best
+
+
+def _pulse(o, t0, t1, period, phase):
+    """0..1: how much of the hits' strength sits on the beat grid and its half-beats (0 = no better than
+    chance, i.e. no steady pulse; 1 = every hit is on it)."""
+    a, b = max(0, round(t0 * BEAT_RATE)), min(len(o), round(t1 * BEAT_RATE))
+    total = sum(o[a:b]) or 1.0
+    tol = 0.03; on = 0.0; t = phase - period * int((phase - t0) / period)
+    while t < t1:
+        i0, i1 = max(a, round((t - tol) * BEAT_RATE)), min(b, round((t + tol) * BEAT_RATE) + 1)
+        on += sum(o[i0:i1]); t += period / 2
+    chance = min(0.9, 4 * tol / period)
+    return round(max(0.0, min(1.0, (on / total - chance) / (1 - chance))), 3)
+
+
+def analyse(path, seconds):
+    """Find the beat of a track and the best stretch of `seconds` to use: {'start', 'period', 'bpm', 'pulse'}.
+    start is the time of a strong beat opening the most energetic stretch (the reel's first frame lands on
+    it), period the exact beat length there, pulse how clear the beat is (see MIN_PULSE)."""
+    low, high, level = onsets(path)
+    o = [a + b for a, b in zip(low, high)]
+    length = len(o) / BEAT_RATE
+    if length < 4: raise ValueError('track too short to analyse')
+    own = _tempo(o)
+    span = min(seconds + 1.0, length)
+    # Loudest stretches first (0.5 s steps); a quiet intro or an outro is never the reel's bed.
+    step = BEAT_RATE // 2; n = round(span * BEAT_RATE)
+    prefix = [0.0]
+    for v in level: prefix.append(prefix[-1] + v)
+    starts = sorted(range(0, max(1, len(o) - n - BEAT_RATE), step), key=lambda i: prefix[min(len(o), i + n)] - prefix[i], reverse=True)
+    picked = []
+    for i in starts:
+        if all(abs(i - j) >= 6 * BEAT_RATE for j in picked): picked.append(i)
+        if len(picked) == 3: break
+    loudest = (prefix[min(len(o), picked[0] + n)] - prefix[picked[0]]) or 1.0
+    best = None
+    for i in picked:
+        t0 = i / BEAT_RATE; t1 = min(length, t0 + span)
+        _, per, ph = _comb(o, t0, t1, own)
+        pulse = _pulse(o, t0, t1, per, ph)
+        score = pulse + 0.3 * (prefix[min(len(o), i + n)] - prefix[i]) / loudest
+        if best is None or score > best[0]: best = (score, t0, t1, per, ph, pulse)
+    _, t0, t1, per, ph, pulse = best
+    # Open on the bar's strongest beat: of the first four beats, the one whose kicks (every 4th beat) are heaviest.
+    def weight(k):
+        s, t = 0.0, ph + k * per
+        while t < t1:
+            i = round(t * BEAT_RATE); s += max(low[max(0, i - 3):i + 4] or [0.0]); t += 4 * per
+        return s
+    k = max(range(4), key=weight)
+    start = ph + k * per
+    if start + seconds > length - 0.3 and start - 4 * per >= 0: start -= 4 * per
+    return {'start': round(max(0.0, start - BEAT_DELAY), 3), 'period': round(per, 4), 'bpm': round(60 / per, 1), 'pulse': pulse}
+
+
+def synth(path, seconds, period=DEFAULT_PERIOD):
+    """An original, licence-free bed with a pulse (generated here, so no credit or copyright question): kick on
+    every beat, off-beat hats, a moving bass, a plucked minor arpeggio and a pad that ducks to the kick.
+    Its tempo is exact (120 BPM, a beat on the first sample), so a reel cut to DEFAULT_PERIOD lands on it."""
     import subprocess
-    tones = '+'.join(f'0.18*sin(2*PI*{f}*t)' for f in (110, 164.81, 220, 277.18, 329.63))
-    expr = f'({tones})*(0.75+0.25*sin(2*PI*0.08*t))'
+    B = period
+    kick = f'0.85*sin(2*PI*(46*mod(t,{B})+4.2*(1-exp(-30*mod(t,{B})))))*exp(-9*mod(t,{B}))'
+    hats = f'0.10*(random(0)*2-1)*exp(-55*mod(t+{B / 2},{B}))+0.035*(random(1)*2-1)*exp(-90*mod(t,{B / 4}))'
+    root = f'if(lt(mod(t,{16 * B}),{8 * B}),55,if(lt(mod(t,{16 * B}),{12 * B}),43.65,49))'  # A for two bars, then F and G: the bass line moves
+    duck = f'min(1,4*mod(t,{B}))'
+    bass = f'0.30*{duck}*(sin(2*PI*{root}*t)+0.35*sin(4*PI*{root}*t))'
+    note = f'if(lt(mod(t,{2 * B}),{B / 2}),220,if(lt(mod(t,{2 * B}),{B}),261.63,if(lt(mod(t,{2 * B}),{1.5 * B}),329.63,440)))'
+    arp = f'0.13*exp(-11*mod(t,{B / 2}))*(sin(2*PI*{note}*t)+0.4*sin(4*PI*{note}*t))'
+    pad = f'0.05*{duck}*(sin(2*PI*220*t)+sin(2*PI*261.63*t)+sin(2*PI*329.63*t))'
+    expr = '+'.join([kick, hats, bass, arp, pad])
     subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i',
-                    f'aevalsrc={expr}|{expr}:s=44100:d={seconds:.2f}', '-af', 'lowpass=f=1800,volume=0.7',
-                    '-c:a', 'libmp3lame', '-b:a', '128k', str(path)], check=True)
+                    f"aevalsrc='{expr}':s=44100:d={seconds + 0.5:.2f}", '-af', 'highpass=f=30,lowpass=f=9000,volume=0.8', '-ac', '2',
+                    '-c:a', 'libmp3lame', '-b:a', '160k', str(path)], check=True)
     return path
 
 
-def mix(video, audio, seconds, out, start=0.0):
-    """Lay the track under the reel from `start` seconds: looped/trimmed to length, loudness-normalised,
-    near-instant fade in (the reel opens on the music, at Instagram's -14 LUFS) and a short fade out
-    that fits a 10-16 s reel, AAC 44.1 kHz stereo."""
+def _loudness(audio, chain, seconds):
+    """First loudnorm pass: measure the stretch that will be used, so the second pass can set one fixed
+    gain (the track keeps its punch) instead of riding the volume. '' when the measurement fails."""
+    import json, subprocess
+    try:
+        err = subprocess.run(['ffmpeg', '-hide_banner', '-nostats', '-stream_loop', '-1', '-i', str(audio), '-t', f'{seconds:.2f}', '-af',
+                              chain + 'loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json', '-f', 'null', '-'], capture_output=True, text=True, timeout=120).stderr
+        m = json.loads(err[err.rindex('{'):err.rindex('}') + 1])
+        vals = {k: float(m[k]) for k in ('input_i', 'input_tp', 'input_lra', 'input_thresh', 'target_offset')}
+        if not all(math.isfinite(v) for v in vals.values()): return ''
+        return (':measured_I={input_i}:measured_TP={input_tp}:measured_LRA={input_lra}:measured_thresh={input_thresh}'
+                ':offset={target_offset}:linear=true').format(**vals)
+    except Exception: return ''
+
+
+def mix(video, audio, seconds, out, start=0.0, tempo=1.0):
+    """Lay the track under the reel from exactly `start` seconds (sample-accurate, the same clock analyse()
+    used, so the reel's first frame sits on the chosen beat): looped/trimmed to length, optionally nudged
+    in tempo to match a reel that is already cut, loudness-normalised in two passes to Instagram's -14 LUFS,
+    a 30 ms fade in (no click, the first beat keeps its attack) and a short fade out, AAC 44.1 kHz stereo."""
     import subprocess
-    fade = min(1.2, seconds / 6); fade_out = max(0.0, seconds - fade)
-    seek = ['-ss', f'{start:.1f}'] if start else []
-    subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', str(video), *seek, '-stream_loop', '-1', '-i', str(audio),
-                    '-filter_complex', f'[1:a]loudnorm=I=-14:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.15,afade=t=out:st={fade_out:.2f}:d={fade:.2f}[a]',
-                    '-map', '0:v', '-map', '[a]', '-t', f'{seconds:.2f}', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '128k',
+    fade = min(1.0, seconds / 8); fade_out = max(0.0, seconds - fade)
+    chain = f'atrim=start={start:.3f},asetpts=PTS-STARTPTS,' + (f'atempo={tempo:.5f},' if abs(tempo - 1) > 1e-4 else '')
+    measured = _loudness(audio, chain, seconds)
+    subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', str(video), '-stream_loop', '-1', '-i', str(audio),
+                    '-filter_complex', f'[1:a]{chain}loudnorm=I=-14:TP=-1.5:LRA=11{measured},aresample=44100,afade=t=in:st=0:d=0.03,afade=t=out:st={fade_out:.2f}:d={fade:.2f}[a]',
+                    '-map', '0:v', '-map', '[a]', '-t', f'{seconds:.3f}', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '160k',
                     '-ar', '44100', '-ac', '2',  # Instagram: max 48 kHz, stereo
                     '-movflags', '+faststart', str(out)], check=True)
     return out

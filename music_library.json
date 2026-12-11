@@ -16,7 +16,9 @@
    "mind",
    "meditative"
   ],
-  "energy": 1
+  "energy": 1,
+  "bpm": 153.4,
+  "pulse": 0.11
  },
  {
   "id": "meditation-impromptu-02",
@@ -35,7 +37,9 @@
    "math",
    "mind"
   ],
-  "energy": 1
+  "energy": 1,
+  "bpm": 103.5,
+  "pulse": 0.12
  },
  {
   "id": "impact-moderato",
@@ -54,7 +58,9 @@
    "cinematic",
    "breakthrough"
   ],
-  "energy": 3
+  "energy": 3,
+  "bpm": 100.0,
+  "pulse": 0.21
  },
  {
   "id": "the-forest-and-the-trees",
@@ -73,7 +79,9 @@
    "climate",
    "calm"
   ],
-  "energy": 1
+  "energy": 1,
+  "bpm": 90.0,
+  "pulse": 0.08
  },
  {
   "id": "faster-does-it",
@@ -92,7 +100,9 @@
    "fun",
    "positive"
   ],
-  "energy": 3
+  "energy": 3,
+  "bpm": 90.5,
+  "pulse": 0.1
  },
  {
   "id": "eastminster",
@@ -111,7 +121,9 @@
    "dramatic",
    "space"
   ],
-  "energy": 2
+  "energy": 2,
+  "bpm": 96.2,
+  "pulse": 0.03
  },
  {
   "id": "bathed-in-the-light",
@@ -130,7 +142,9 @@
    "inspiring",
    "calm"
   ],
-  "energy": 2
+  "energy": 2,
+  "bpm": 159.5,
+  "pulse": 0.07
  },
  {
   "id": "as-i-figure",
@@ -149,7 +163,9 @@
    "curious",
    "calm"
   ],
-  "energy": 2
+  "energy": 2,
+  "bpm": 120.0,
+  "pulse": 0.24
  },
  {
   "id": "dd-groove",
@@ -168,7 +184,9 @@
    "ai",
    "modern"
   ],
-  "energy": 2
+  "energy": 2,
+  "bpm": 156.0,
+  "pulse": 0.12
  },
  {
   "id": "nothing-broken",
@@ -187,7 +205,9 @@
    "calm",
    "modern"
   ],
-  "energy": 2
+  "energy": 2,
+  "bpm": 105.3,
+  "pulse": 0.08
  },
  {
   "id": "crunk-knight",
@@ -207,7 +227,9 @@
    "ai",
    "bold"
   ],
-  "energy": 3
+  "energy": 3,
+  "bpm": 104.0,
+  "pulse": 0.24
  },
  {
   "id": "relent",
@@ -226,7 +248,9 @@
    "serious",
    "mind"
   ],
-  "energy": 2
+  "energy": 2,
+  "bpm": 113.7,
+  "pulse": 0.1
  },
  {
   "id": "calmant",
@@ -245,7 +269,9 @@
    "health",
    "reflective"
   ],
-  "energy": 1
+  "energy": 1,
+  "bpm": 113.2,
+  "pulse": 0.16
  },
  {
   "id": "off-to-osaka",
@@ -264,7 +290,9 @@
    "positive",
    "ai"
   ],
-  "energy": 3
+  "energy": 3,
+  "bpm": 116.9,
+  "pulse": 0.36
  },
  {
   "id": "silver-blue-light",
@@ -283,7 +311,9 @@
    "cinematic",
    "wonder"
   ],
-  "energy": 1
+  "energy": 1,
+  "bpm": 92.2,
+  "pulse": 0.03
  },
  {
   "id": "ritual",
@@ -302,26 +332,9 @@
    "cyber",
    "suspense"
   ],
-  "energy": 2
- },
- {
-  "id": "tranquility",
-  "title": "Tranquility",
-  "artist": "Kevin MacLeod",
-  "license": "by",
-  "license_version": "3.0",
-  "license_url": "https://creativecommons.org/licenses/by/3.0/",
-  "landing": "https://commons.wikimedia.org/wiki/File:Kevin_MacLeod_-_Tranquility.ogg",
-  "url": "https://upload.wikimedia.org/wikipedia/commons/3/3d/Kevin_MacLeod_-_Tranquility.ogg",
-  "duration": 987,
-  "moods": [
-   "calm",
-   "ambient",
-   "nature",
-   "mind",
-   "space"
-  ],
-  "energy": 1
+  "energy": 2,
+  "bpm": 104.2,
+  "pulse": 0.04
  },
  {
   "id": "rites",
@@ -340,7 +353,9 @@
    "cyber",
    "suspense"
   ],
-  "energy": 3
+  "energy": 3,
+  "bpm": 116.6,
+  "pulse": 0.05
  },
  {
   "id": "snow-drop",
@@ -359,7 +374,9 @@
    "space",
    "calm"
   ],
-  "energy": 1
+  "energy": 1,
+  "bpm": 108.0,
+  "pulse": 0.05
  },
  {
   "id": "autumn-day",
@@ -378,7 +395,9 @@
    "nature",
    "calm"
   ],
-  "energy": 1
+  "energy": 1,
+  "bpm": 84.0,
+  "pulse": 0.06
  },
  {
   "id": "stormfront",
@@ -397,7 +416,9 @@
    "climate",
    "epic"
   ],
-  "energy": 3
+  "energy": 3,
+  "bpm": 118.1,
+  "pulse": 0.04
  },
  {
   "id": "clash-defiant",
@@ -417,7 +438,9 @@
    "space",
    "grand"
   ],
-  "energy": 3
+  "energy": 3,
+  "bpm": 85.1,
+  "pulse": 0.1
  },
  {
   "id": "future-gladiator",
@@ -436,7 +459,9 @@
    "ai",
    "driving"
   ],
-  "energy": 3
+  "energy": 3,
+  "bpm": 132.0,
+  "pulse": 0.15
  },
  {
   "id": "volatile-reaction",
@@ -455,7 +480,9 @@
    "tech",
    "cyber"
   ],
-  "energy": 3
+  "energy": 3,
+  "bpm": 155.1,
+  "pulse": 0.15
  },
  {
   "id": "cyborg-ninja",
@@ -474,7 +501,9 @@
    "cyber",
    "futuristic"
   ],
-  "energy": 3
+  "energy": 3,
+  "bpm": 160.0,
+  "pulse": 0.56
  },
  {
   "id": "voltaic",
@@ -493,7 +522,9 @@
    "ai",
    "modern"
   ],
-  "energy": 3
+  "energy": 3,
+  "bpm": 120.0,
+  "pulse": 0.27
  },
  {
   "id": "industrial-cinematic",
@@ -512,7 +543,9 @@
    "tense",
    "cinematic"
   ],
-  "energy": 3
+  "energy": 3,
+  "bpm": 110.0,
+  "pulse": 0.09
  },
  {
   "id": "exhilarate",
@@ -531,7 +564,9 @@
    "tech",
    "fun"
   ],
-  "energy": 3
+  "energy": 3,
+  "bpm": 85.0,
+  "pulse": 0.25
  },
  {
   "id": "edm-detection-mode",
@@ -550,7 +585,9 @@
    "tech",
    "modern"
   ],
-  "energy": 3
+  "energy": 3,
+  "bpm": 128.0,
+  "pulse": 0.49
  },
  {
   "id": "bit-shift",
@@ -569,7 +606,9 @@
    "fun",
    "ai"
   ],
-  "energy": 3
+  "energy": 3,
+  "bpm": 130.0,
+  "pulse": 0.51
  },
  {
   "id": "digital-lemonade",
@@ -588,7 +627,9 @@
    "tech",
    "modern"
   ],
-  "energy": 3
+  "energy": 3,
+  "bpm": 120.0,
+  "pulse": 0.49
  },
  {
   "id": "pamgaea",
@@ -607,7 +648,9 @@
    "nature",
    "biology"
   ],
-  "energy": 3
+  "energy": 3,
+  "bpm": 94.0,
+  "pulse": 0.31
  },
  {
   "id": "heroic-age",
@@ -626,7 +669,9 @@
    "space",
    "grand"
   ],
-  "energy": 3
+  "energy": 3,
+  "bpm": 130.0,
+  "pulse": 0.1
  },
  {
   "id": "interloper",
@@ -645,7 +690,9 @@
    "mystery",
    "cyber"
   ],
-  "energy": 2
+  "energy": 2,
+  "bpm": 113.1,
+  "pulse": 0.1
  },
  {
   "id": "inspired",
@@ -664,7 +711,9 @@
    "breakthrough",
    "discovery"
   ],
-  "energy": 2
+  "energy": 2,
+  "bpm": 120.0,
+  "pulse": 0.65
  },
  {
   "id": "ouroboros",
@@ -683,7 +732,9 @@
    "physics",
    "wonder"
   ],
-  "energy": 2
+  "energy": 2,
+  "bpm": 107.0,
+  "pulse": 0.33
  },
  {
   "id": "crypto",
@@ -702,7 +753,9 @@
    "mystery",
    "tense"
   ],
-  "energy": 2
+  "energy": 2,
+  "bpm": 160.0,
+  "pulse": 0.46
  },
  {
   "id": "blip-stream",
@@ -721,7 +774,9 @@
    "tech",
    "modern"
   ],
-  "energy": 2
+  "energy": 2,
+  "bpm": 100.0,
+  "pulse": 0.07
  },
  {
   "id": "cipher",
@@ -740,7 +795,9 @@
    "cyber",
    "suspense"
   ],
-  "energy": 2
+  "energy": 2,
+  "bpm": 150.0,
+  "pulse": 0.17
  },
  {
   "id": "hyperfun",
@@ -759,7 +816,9 @@
    "positive",
    "curious"
   ],
-  "energy": 2
+  "energy": 2,
+  "bpm": 100.0,
+  "pulse": 0.36
  },
  {
   "id": "investigations",
@@ -778,7 +837,9 @@
    "physics",
    "thoughtful"
   ],
-  "energy": 2
+  "energy": 2,
+  "bpm": 94.8,
+  "pulse": 0.39
  },
  {
   "id": "epic-unease",
@@ -797,7 +858,9 @@
    "dramatic",
    "serious"
   ],
-  "energy": 2
+  "energy": 2,
+  "bpm": 124.7,
+  "pulse": 0.12
  },
  {
   "id": "lightless-dawn",
@@ -816,6 +879,8 @@
    "reflective",
    "tense"
   ],
-  "energy": 2
+  "energy": 2,
+  "bpm": 91.0,
+  "pulse": 0.25
  }
 ]
