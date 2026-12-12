@@ -26,6 +26,7 @@ MAX_TOTAL = 110 * 1024 * 1024  # per reel
 MIN_SECONDS, BEST_SECONDS, MAX_CLIP_SECONDS = 3, 15, 60
 MIN_SIDE = 1080
 MAX_CLIPS = 4
+MAX_SHOTS = 6      # under a narration: one clip per spoken sentence at most
 UA = {'User-Agent': 'BeyondKnownEditorial/1.0 (+https://t.me/thebeyondknown; a few background clips per day)'}
 # On top of the photo rules (people, faces, logos, brands): footage that carries someone's mark or words.
 AVOID = re.compile(r'\b(watermark\w*|logo\w*|brand\w*|trademark\w*|text|title|titles|intro|outro|subscribe|countdown|caption\w*|subtitle\w*|lower third|advert\w*|commercial|'
@@ -94,11 +95,11 @@ def meta(r, how):
             'landing': credits.link(r.get('foreign_landing_url'), credits.LANDING_HOSTS), 'query': r.get('_query', ''), 'chosen_by': how, 'seconds': r.get('seconds') or 0}
 
 
-def candidates(queries, topic, keep=8):
-    """Search each query, drop what a reel cannot use and rank the rest: story match first, then portrait
-    shape, sharpness and a short clip (less to download, made to loop)."""
+def candidates(queries, topic, keep=8, limit=4):
+    """Search each query (the first `limit`), drop what a reel cannot use and rank the rest: story match
+    first, then portrait shape, sharpness and a short clip (less to download, made to loop)."""
     want = images.words(topic + ' ' + ' '.join(queries)); seen, out = set(), []
-    for q in [q for q in queries if q][:4]:
+    for q in [q for q in queries if q][:limit]:
         results = []
         for name, fn in (('Pixabay', pixabay_videos), ('Pexels', pexels_videos)):
             try: results += fn(q[:80])
@@ -144,27 +145,46 @@ def probe(path):
     return secs, w, h
 
 
-def choose(queries, topic, folder, judge=None, count=3):
-    """Up to `count` (2-4) local clips for the reel: [{'path', 'seconds', **credit metadata}], or [] (the reel
-    then uses the still photo). `judge(candidates)` (the AI, on thumbnails) returns the indexes of the clips
-    that fit, best first, or [] when none does; without a verdict only clear keyword matches are used. One
-    usable clip is not enough for a cut sequence, so fewer than two means none."""
+def by_shot(order, shots):
+    """Put the clips in the order the narration needs them. `shots` is one search per spoken sentence; the best
+    remaining clip that search found becomes that sentence's clip ('_shot': the numbers of the sentences that
+    share the search). Sentences whose search found nothing get no clip of their own; the clips left over
+    follow, in their old order, as spares."""
+    asked = {}
+    for i, q in enumerate(shots or []):
+        if isinstance(q, str) and images.plain(q): asked.setdefault(images.plain(q)[:60], []).append(i)
+    picked = []
+    for q, sentences in asked.items():
+        r = next((r for r in order if r.get('_query') == q and all(r['url'] != x['url'] for x in picked)), None)
+        if r: picked.append(dict(r, _shot=sentences))
+    return picked + [r for r in order if all(r['url'] != x['url'] for x in picked)]
+
+
+def choose(queries, topic, folder, judge=None, count=3, shots=None):
+    """Up to `count` (2-4; up to MAX_SHOTS with `shots`) local clips for the reel: [{'path', 'seconds', **credit
+    metadata}], or [] (the reel then uses the still photo). `judge(candidates)` (the AI, on thumbnails)
+    returns the indexes of the clips that fit, best first, or [] when none does; without a verdict only clear
+    keyword matches are used. One usable clip is not enough for a cut sequence, so fewer than two means none.
+    `shots` (one search per sentence of the narration) makes the choice per sentence: see by_shot(); such a
+    clip carries 'shot', the sentences it belongs to, and design.shots() plays it while they are spoken."""
     if isinstance(queries, str): queries = [queries]
     queries = [images.plain(q)[:60] for q in queries if isinstance(q, str) and q.strip()]
     if not queries: return []
-    cands = candidates(queries, topic)
+    wide = bool(shots); look = 10 if wide else 6
+    cands = candidates(queries, topic, 12, MAX_SHOTS + 1) if wide else candidates(queries, topic)
     if len(cands) < 2:
         LOG.info('Fewer than two usable stock clips for %s (after the people/logo/size/length filters); the reel uses the still photo', queries); return []
     how, order = 'keywords', [c for c in cands if c['_overlap'] >= 2]
     if judge:
         try:
-            picks = judge(cands[:6])
+            picks = judge(cands[:look])
             if picks is not None:
-                how, order = 'ai', [cands[i] for i in dict.fromkeys(picks) if isinstance(i, int) and 0 <= i < len(cands[:6])]
+                how, order = 'ai', [cands[i] for i in dict.fromkeys(picks) if isinstance(i, int) and 0 <= i < len(cands[:look])]
                 if len(order) < 2:
-                    LOG.info('AI found fewer than two fitting clips among %s; the reel uses the still photo', len(cands[:6])); return []
+                    LOG.info('AI found fewer than two fitting clips among %s; the reel uses the still photo', len(cands[:look])); return []
         except Exception as e: LOG.warning('Clip judging unavailable (%s); using keyword ranking', type(e).__name__)
-    folder = Path(folder); out = []; total = 0; count = max(2, min(MAX_CLIPS, count))
+    if wide: order = by_shot(order, shots)
+    folder = Path(folder); out = []; total = 0; count = max(2, min(MAX_SHOTS if wide else MAX_CLIPS, count))
     for r in order[:count + 2]:
         if len(out) >= count: break
         path = folder / f'clip-{len(out) + 1}.mp4'
@@ -172,9 +192,9 @@ def choose(queries, topic, folder, judge=None, count=3):
             total += download(r['url'], path, min(MAX_BYTES, MAX_TOTAL - total)); secs, _, _ = probe(path)
         except Exception as e:
             LOG.info('Skipped clip from %s (%s)', urlparse(r.get('url', '')).hostname, str(e)[:120]); path.unlink(missing_ok=True); continue
-        out.append(dict(meta(r, how), path=path, seconds=round(secs, 2)))
+        out.append(dict(meta(r, how), path=path, seconds=round(secs, 2), **({'shot': r['_shot']} if r.get('_shot') else {})))
     if len(out) < 2:
         for c in out: Path(c['path']).unlink(missing_ok=True)
         LOG.info('Fewer than two clips could be used; the reel uses the still photo'); return []
-    LOG.info('Reel footage (%s): %s', how, '; '.join(f"{c['credit']} ({c['seconds']:.0f} s)" for c in out))
+    LOG.info('Reel footage (%s): %s', how, '; '.join(f"{c['credit']} ({c['seconds']:.0f} s" + (f", sentence {'+'.join(str(i + 1) for i in c['shot'])}" if c.get('shot') else '') + ')' for c in out))
     return out

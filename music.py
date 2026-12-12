@@ -365,37 +365,50 @@ def _measure(args, graph, label, seconds, target=-14.0):
     except Exception: return ''
 
 
-def mix_voice(video, audio, voice, seconds, out, start=0.0, tempo=1.0):
+LOOP_FADE = 0.35     # a narrated reel loops: its sound ends on a short fade, not a long goodbye
+
+
+def mix_voice(video, audio, voice, seconds, out, start=0.0, tempo=1.0, sfx=None):
     """The narrated reel's sound: the voice from the first sample (the caption times count from there), the
     track under it from its chosen beat, held BED_DB down and ducked further by the voice itself (sidechain
-    compression), then the SUM brought to -14 LUFS in two passes, so the reel is as loud as any other and
-    the voice stays clearly on top. Both stems are levelled on their own first."""
+    compression), the sound effects (`sfx`, sfx.build's file, already at their own low level and never ducked)
+    on top of the bed, then the SUM brought to -14 LUFS in two passes, so the reel is as loud as any other
+    and the voice stays clearly on top. Voice and music are levelled on their own first."""
     import subprocess
-    fade = min(1.0, seconds / 8); fade_out = max(0.0, seconds - fade)
-    args = ['-i', str(voice), '-stream_loop', '-1', '-i', str(audio)]
-    v0 = f'[0:a]aformat=sample_fmts=fltp:channel_layouts=mono,aresample=44100,highpass=f=70,apad=whole_dur={seconds:.3f},atrim=end={seconds:.3f}'
-    m0 = f'[1:a]atrim=start={start:.3f},asetpts=PTS-STARTPTS,' + (f'atempo={tempo:.5f},' if abs(tempo - 1) > 1e-4 else '') + f'atrim=end={seconds:.3f},aformat=channel_layouts=stereo,aresample=44100'
+    fade = min(LOOP_FADE, seconds / 8); fade_out = max(0.0, seconds - fade)
+    sfx = sfx if sfx and Path(sfx).exists() else None
+    args = ['-i', str(voice), '-stream_loop', '-1', '-i', str(audio)] + (['-i', str(sfx)] if sfx else [])
+    def graph_for(first):  # `first`: the index of the voice among the inputs (the video comes before it in the final command)
+        v, m, x = (f'[{first + i}:a]' for i in range(3))
+        v0 = f'{v}aformat=sample_fmts=fltp:channel_layouts=mono,aresample=44100,highpass=f=70,apad=whole_dur={seconds:.3f},atrim=end={seconds:.3f}'
+        m0 = f'{m}atrim=start={start:.3f},asetpts=PTS-STARTPTS,' + (f'atempo={tempo:.5f},' if abs(tempo - 1) > 1e-4 else '') + f'atrim=end={seconds:.3f},aformat=channel_layouts=stereo,aresample=44100'
+        fx = f';{x}aformat=sample_fmts=fltp:channel_layouts=stereo,aresample=44100,apad=whole_dur={seconds:.3f},atrim=end={seconds:.3f}[fx]' if sfx else ''
+        return v0, m0, fx
+    v0, m0, fx = graph_for(0)
     lv = _measure(args, v0 + '[v]', 'v', seconds, VOICE_LUFS); lm = _measure(args, m0 + '[b]', 'b', seconds)
-    graph = (f'{v0},loudnorm=I={VOICE_LUFS}:TP=-1.5:LRA=11{lv},aresample=44100,asplit[vk][vm];'
-             f'{m0},loudnorm=I=-14:TP=-1.5:LRA=11{lm},aresample=44100,volume={BED_DB}dB[bed];'
-             f'[bed][vk]sidechaincompress={DUCK}[duck];'
-             f'[vm]aformat=channel_layouts=stereo[vs];[duck][vs]amix=inputs=2:normalize=0:duration=first[sum]')
-    final = _measure(args, graph, 'sum', seconds)
+    def full(first):
+        v0, m0, fx = graph_for(first)
+        return (f'{v0},loudnorm=I={VOICE_LUFS}:TP=-1.5:LRA=11{lv},aresample=44100,asplit[vk][vm];'
+                f'{m0},loudnorm=I=-14:TP=-1.5:LRA=11{lm},aresample=44100,volume={BED_DB}dB[bed];'
+                f'[bed][vk]sidechaincompress={DUCK}[duck];'
+                f'[vm]aformat=channel_layouts=stereo[vs]{fx};[duck][vs]' + ('[fx]' if sfx else '') + f'amix=inputs={3 if sfx else 2}:normalize=0:duration=first[sum]')
+    final = _measure(args, full(0), 'sum', seconds)
     subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', str(video), *args, '-filter_complex',
-                    graph.replace('[0:a]', '[1:a]').replace('[1:a]atrim', '[2:a]atrim') + f';[sum]loudnorm=I=-14:TP=-1.5:LRA=11{final},aresample=44100,afade=t=out:st={fade_out:.2f}:d={fade:.2f}[a]',
+                    full(1) + f';[sum]loudnorm=I=-14:TP=-1.5:LRA=11{final},aresample=44100,afade=t=out:st={fade_out:.2f}:d={fade:.2f}[a]',
                     '-map', '0:v', '-map', '[a]', '-t', f'{seconds:.3f}', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-ar', '44100', '-ac', '2',
                     '-movflags', '+faststart', str(out)], check=True)
     return out
 
 
-def mix(video, audio, seconds, out, start=0.0, tempo=1.0, voice=None):
+def mix(video, audio, seconds, out, start=0.0, tempo=1.0, voice=None, sfx=None):
     """Lay the track under the reel from exactly `start` seconds (sample-accurate, the same clock analyse()
     used, so the reel's first frame sits on the chosen beat): looped/trimmed to length, optionally nudged
     in tempo to match a reel that is already cut, loudness-normalised in two passes to Instagram's -14 LUFS,
     a 30 ms fade in (no click, the first beat keeps its attack) and a short fade out, AAC 44.1 kHz stereo.
-    With `voice` (a narration file) the track is ducked under it instead: see mix_voice."""
+    With `voice` (a narration file) the track is ducked under it instead, and `sfx` (the effects file) is
+    laid on top: see mix_voice."""
     import subprocess
-    if voice: return mix_voice(video, audio, voice, seconds, out, start, tempo)
+    if voice: return mix_voice(video, audio, voice, seconds, out, start, tempo, sfx)
     fade = min(1.0, seconds / 8); fade_out = max(0.0, seconds - fade)
     chain = f'atrim=start={start:.3f},asetpts=PTS-STARTPTS,' + (f'atempo={tempo:.5f},' if abs(tempo - 1) > 1e-4 else '')
     measured = _loudness(audio, chain, seconds)

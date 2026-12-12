@@ -562,19 +562,30 @@ def carousel(p, folder, photo=None):
 
 # ---------------------------------------------------------------- reel (1080 x 1920, 30 fps)
 
-# Phone safe zones (Meta's guidance: keep the top ~14% and bottom ~35% clear, and the right
-# edge free for the like/comment/share column). The profile grid also shows only the middle
-# 3:4 of a reel (y 240-1680), so the hook sits well inside that too.
-REEL_TOP = 250        # Instagram's top bar ends here
-REEL_TEXT_W = 860     # text ends at x=936, clear of the action column (x ~950+)
+# Phone safe zones for ONE master that plays as an Instagram Reel and as a YouTube Short. Meta's guidance:
+# keep the top ~14% and bottom ~35% clear and the right edge free for the like/comment/share column.
+# Google's own overlay for vertical video on YouTube (1080 x 1920: 288 px at the top, 672 at the bottom,
+# 48 on the left, 192 on the right; https://services.google.com/fh/files/misc/universalsafezones-youtube.pdf)
+# is tighter at the top and on the right, so text obeys both: x 76-888, y 290-1200. Only the thin progress
+# bar sits above it (decoration: nothing is lost when a player covers it). The profile grid also shows
+# only the middle 3:4 of a reel (y 240-1680), so the hook sits well inside that too.
+REEL_TOP = 290        # Instagram's top bar ends at 250, YouTube's safe area starts at 288
+REEL_TEXT_W = 812     # text ends at x=888: clear of Instagram's action column (x ~950+) and of the Shorts buttons (x 888+)
 REEL_TEXT_TOP = REEL_TOP + 220
-REEL_SAFE_BOTTOM = 1200  # caption, username and buttons cover the screen below this
+REEL_SAFE_BOTTOM = 1200  # caption, username and buttons cover the screen below this (Shorts: below 1248)
 REEL_MID = 860        # beats centre here: the eye's resting point on a phone
 FPS = 30
 BEAT = 0.5            # seconds per musical beat when no track was analysed (120 BPM, the built-in bed's tempo)
 END_CARD = 1.3        # seconds (rounded up to whole beats)
 MAX_SECONDS = 16.0
 END_TEXT = 'One verified story **every day.**'
+REEL_FUNNEL_TEXT = 'DAILY BRIEF + EVERY SOURCE ON TELEGRAM'  # the reel also plays outside Instagram: no "link in bio" in its frames
+
+
+def end_line():
+    """The end card's second line. The same video is posted as a Reel and as a Short, so it names no
+    platform and no handle that exists on only one of them (REEL_END_LINE changes it)."""
+    return (_env('REEL_END_LINE') or 'Follow Beyond Known')[:34].upper()
 
 
 def beats(p):
@@ -627,12 +638,17 @@ def reel_seconds(p): return round(sum(s['frames'] for s in plan(p)) / FPS, 3)
 CAPTION_LEAD = 0.05   # a caption word lands this long before the engine's word time: measured, the engine's times trail the audible onset by 30-70 ms, and a caption that is early reads as in sync while a late one never does
 PAGE_WORDS = 4        # caption words on screen at once: big enough to read at a glance, short enough to follow the voice
 PAGE_CHARS = 24
-CUT_MIN, CUT_MAX = 1.1, 3.2  # seconds between background cuts under a voice: never frantic, never static
+CUT_MIN, CUT_MAX = 1.1, 2.6  # seconds between background cuts under a voice: something changes every 1.5-3 s, never frantic, never static
+STAT_MAX = 2          # stat cards per reel: a number set huge when it is spoken; more than two and none of them counts
+ACTIVE_HOLD = 0.18    # the last word of a caption page stays lit this long after it has been said
+
+
+SHORTS_MAX = 59.0     # the same file is a YouTube Short: always under 60 s, whatever REEL_MAX_SECONDS says
 
 
 def max_seconds():
-    """Longest reel a narration may make (REEL_MAX_SECONDS, default 30; music-only reels keep MAX_SECONDS)."""
-    try: return float(min(90, max(MAX_SECONDS, float(_env('REEL_MAX_SECONDS', '30')))))
+    """Longest reel a narration may make (REEL_MAX_SECONDS, default 30, never over SHORTS_MAX; music-only reels keep MAX_SECONDS)."""
+    try: return float(min(SHORTS_MAX, max(MAX_SECONDS, float(_env('REEL_MAX_SECONDS', '30')))))
     except ValueError: return 30.0
 
 
@@ -652,39 +668,79 @@ def narration(p):
 def _ends(word, marks='.!?'): return word.rstrip('"\')’”')[-1:] in marks
 
 
+def _stat_words(words, first):
+    """Which spoken words open a stat card: a number (not a year, not part of a name like 'Artemis 3') that
+    is followed by what it counts in the same clause. The writer's highlighted numbers come first, then any
+    figure of two digits or more; at most STAT_MAX, at least 3 s apart, never in the hook's sentence."""
+    found = []
+    for i in range(first, len(words) - 1):
+        w = words[i][0]
+        if not _is_number(w) or _ends(w, '.!?,;:'): continue
+        named = re.fullmatch(r'\d{1,2}', w) and i > first and words[i - 1][0][:1].isupper() and not _ends(words[i - 1][0], '.!?') and words[i - 1][0].lower() not in OPENERS
+        big = len(re.sub(r'\D', '', w)) >= 2 or words[i + 1][0].lower().rstrip('.,;:!?') in SCALE_WORDS
+        if not named and (words[i][3] or big): found.append(i)
+    out = []
+    for i in sorted(found, key=lambda i: (not words[i][3], i)):
+        if len(out) < STAT_MAX and all(abs(words[i][1] - words[j][1]) >= 3 for j in out): out.append(i)
+    return set(out)
+
+
 def pages(p):
-    """The narrated reel's captions: [{'text', 'k', 'start', 'sentence', 'hits': [(seconds, first word, end word)]}].
-    Page 1 is the cover's hook, whole on frame 1 while the narrator says the opening sentence. After it the
-    script lands as it is spoken: a page holds one phrase of up to PAGE_WORDS words (never across a
-    sentence end, a comma or a pause), each word lands at its own time and a highlighted phrase as one hit
-    (the whole page as one hit when the word times are only estimated)."""
+    """The narrated reel's captions: [{'text', 'k', 'start', 'sentence', 'stat', 'hits': [(seconds, first word,
+    end word)], 'ends': [seconds]}]. Page 1 is the cover's hook, whole on frame 1 while the narrator says the
+    opening sentence. After it the script lands as it is spoken: a page holds one phrase of up to PAGE_WORDS
+    words (never across a sentence end, a comma or a pause), each word lands at its own time and a
+    highlighted phrase as one hit (the whole page as one hit when the word times are only estimated).
+    'ends' is when each hit has been said. A page with 'stat' > 0 is a stat card: its first `stat` words are
+    a number, set huge, and the rest is what it counts."""
     words = narration(p)['words']
-    # Word times that were estimated (an engine that returns audio only) are right at the start of a phrase and
+    # Word times that were estimated (an engine that returns audio only, and no aligner) are right at the start of a phrase and
     # only roughly inside it (measured: median 0.1 s off, up to 0.4 s), so such a page lands whole, as one hit.
     loose = narration(p).get('timing') == 'estimated'
     first = next((i + 1 for i, w in enumerate(words) if _ends(w[0])), min(len(words), 9))
     if first > 14 or first >= len(words): first = min(len(words) - 1, 9)
     hook = hook_text(p)
-    out = [{'text': hook, 'k': 0, 'start': 0.0, 'sentence': True, 'hits': [(0.0, 0, len(tokens(hook)))]}]
-    cur = []; fresh = True
+    out = [{'text': hook, 'k': 0, 'start': 0.0, 'sentence': True, 'stat': 0, 'hits': [(0.0, 0, len(tokens(hook)))], 'ends': [words[first - 1][2]]}]
+    stats = _stat_words(words, first)
+    cur = []; fresh = True; stat = 0
     def flush():
-        nonlocal cur, fresh
+        nonlocal cur, fresh, stat
         if not cur: return
         show = [re.sub(r'[.,;:]+$', '', w[0]) or w[0] for w in cur]  # captions carry no commas or full stops
-        hits = []
+        hits = []; ends = []
         for i, w in enumerate(cur):
-            if i and ((w[3] and cur[i - 1][3]) or loose): hits[-1] = (hits[-1][0], hits[-1][1], i + 1)
-            else: hits.append((max(0.0, w[1] - CAPTION_LEAD), i, i + 1))
-        out.append({'text': ' '.join(f'**{t}**' if w[3] else t for t, w in zip(show, cur)), 'k': 1, 'start': hits[0][0], 'sentence': fresh, 'hits': hits})
-        fresh = _ends(cur[-1][0]); cur = []
+            if i and (loose or (i != stat and ((w[3] and cur[i - 1][3]) or i < stat))): hits[-1] = (hits[-1][0], hits[-1][1], i + 1); ends[-1] = w[2]
+            else: hits.append((max(0.0, w[1] - CAPTION_LEAD), i, i + 1)); ends.append(w[2])
+        out.append({'text': ' '.join(f'**{t}**' if w[3] else t for t, w in zip(show, cur)), 'k': 1, 'start': hits[0][0], 'sentence': fresh, 'stat': stat, 'hits': hits, 'ends': ends})
+        fresh = _ends(cur[-1][0]); cur = []; stat = 0
     for i, w in enumerate(words[first:], first):
-        if cur:
+        if i in stats:  # a number opens its own page: the figure, then what it counts
+            flush(); stat = 2 if words[i + 1][0].lower().rstrip('.,;:!?') in SCALE_WORDS and not _ends(words[i + 1][0], '.!?,;:') and i + 2 < len(words) else 1
+        elif cur:
             run = w[3] and cur[-1][3]  # a highlighted phrase stays on one page
             size = len(cur) >= PAGE_WORDS + (1 if _ends(w[0], '.!?,;:') else 0) or sum(len(x[0]) + 1 for x in cur) + len(w[0]) > PAGE_CHARS + (4 if run else 0) + (8 if _ends(w[0], '.!?,;:') else 0)  # a phrase's last word is not left alone on a page
-            if (size and not run) or len(cur) >= PAGE_WORDS + 2 or w[1] - cur[-1][2] > 0.3: flush()
+            if (size and not (run and not stat)) or len(cur) >= PAGE_WORDS + 2 or (stat and len(cur) > stat and (len(cur) >= stat + 3 or (cur[0][3] and not w[3]))) or w[1] - cur[-1][2] > 0.3: flush()
         cur.append(w)
         if _ends(w[0], '.!?,;:'): flush()
     flush()
+    return out
+
+
+def lit(p):
+    """The active-word highlight of a narrated reel: [(first frame, end frame, page, first word, end word)],
+    one entry per caption hit after the hook. A word lights up (lime) on the frame it is spoken and goes back
+    to ivory when the next one lands, so exactly one stretch of a page is lit at a time; the last word of a
+    page stays lit until it has been said (+ACTIVE_HOLD) or the next page takes over. With estimated word
+    times nothing is lit: the page lands whole."""
+    v = narration(p)
+    if not v or v.get('timing') == 'estimated': return []
+    pg = pages(p); out = []
+    for n, g in enumerate(pg[1:], 1):
+        f = [max(0, round(t * FPS)) for t, _, _ in g['hits']]
+        nxt = max(0, round(pg[n + 1]['start'] * FPS)) if n + 1 < len(pg) else round((v['seconds'] + ACTIVE_HOLD) * FPS)
+        for j, (t, a, b) in enumerate(g['hits']):
+            off = f[j + 1] if j + 1 < len(f) else max(f[j] + len(SLAM), min(nxt, round((g['ends'][j] + ACTIVE_HOLD) * FPS)))
+            out.append((f[j], max(f[j] + 1, off), n, a, b))
     return out
 
 
@@ -718,35 +774,86 @@ def captions(p):
     return [(round(max(0, round(t * FPS)) / FPS, 3), ' '.join(w for w, _ in tokens(g['text'])[a:b])) for g in pages(p) for t, a, b in g['hits']]
 
 
+def _count_up(word, steps=7):
+    """The figures a stat card runs through before it shows the spoken one: '2,000' -> ['286', '571', ...,
+    '2,000']. Whole numbers of 10 or more only; the last entry is always the word itself."""
+    m = re.fullmatch(r'(\D*)(\d[\d,]*)(\D*)', word)
+    if not m or int(m.group(2).replace(',', '')) < 10: return [word]
+    n = int(m.group(2).replace(',', '')); fmt = (lambda v: f'{v:,}') if ',' in m.group(2) else str
+    return [m.group(1) + fmt(max(1, round(n * (1 - (1 - (j + 1) / steps) ** 2)))) + m.group(3) for j in range(steps - 1)] + [word]
+
+
+def _stat_text(im, g, words=None, color=IVORY, value=None):
+    """Draw a stat card (see pages): the number in lime as large as the text column allows, what it counts
+    under it in ivory capitals. `words` limits drawing to the words (a, b) of the page, as in rich();
+    `value` replaces the figure while it counts up (same size and place as the final one)."""
+    toks = tokens(g['text']); n = g['stat']
+    num = toks[0][0] + ('%' if n > 1 and toks[1][0].lower() == 'percent' else ' ' + toks[1][0] if n > 1 else '')
+    label = ' '.join(w for w, _ in toks[n:])
+    ghost = Image.new('RGBA', (8, 8)); kw = dict(face='display', upper=True, shadow=True)
+    size = rich(ghost, f'**{num}**', M, 0, REEL_TEXT_W, 400, max_size=340, min_size=110, draw=False, **kw)[1]
+    f = font(size, 'display'); top, bot = _caps(f); num_h = bot - top; gap = round(size * 0.16)
+    lab_h = rich(ghost, label, M, 0, REEL_TEXT_W, 300, max_size=104, min_size=56, leading=1.3, draw=False, **kw)[0]
+    y = min(max(REEL_TEXT_TOP, REEL_MID - (num_h + gap + lab_h) // 2), REEL_SAFE_BOTTOM - 16 - (num_h + gap + lab_h))
+    a, b = words if words else (0, len(toks))
+    if a < n: rich(im, f'**{value or num}**', M, y, REEL_TEXT_W, 400, max_size=size, min_size=size, **kw)
+    if b > n: rich(im, label, M, y + num_h + gap, REEL_TEXT_W, 300, max_size=104, min_size=56, leading=1.3, color=color, words=(max(0, a - n), b - n), **kw)
+    return y + num_h + gap + lab_h
+
+
+HOOK_SETTLE = (1.1, 1.05, 1.022, 1.008)   # a narrated reel opens harder: the hook lands from 10% over and is still within four frames
+SCAN = 7                                  # frames the lime scan line takes to cross the hook: the pattern break of the first quarter second
+
+
 def _voiced_frames(p):
     """The animated strip of a narrated reel: caption pages change with the voice (not with the cuts), words
-    slam in at their spoken frame, one progress bar runs the whole length, the end card closes as before."""
+    slam in at their spoken frame and stay lime while they are being said (lit()), a spoken number gets a
+    stat card that counts up to it, one progress bar runs the whole length, the end card closes as before."""
     segs = plan(p); total = sum(s['frames'] for s in segs); end = segs[-1]; per = period(p); step = 0.5 if per >= 0.44 else 1.0
-    def cut(text, k, a, b):
-        layer = Image.new('RGBA', (W, H_REEL), (0, 0, 0, 0)); _reel_text(layer, text, k, (a, b)); box = layer.getbbox()
+    def cut(draw):
+        layer = Image.new('RGBA', (W, H_REEL), (0, 0, 0, 0)); draw(layer); box = layer.getbbox()
         return (layer.crop(box), box[0], box[1] - OV_TOP) if box else None
-    screens = []
-    for g in pages(p):
+    def sprite(f0, until, rest, act=None, pop=SLAM, centred=False, anim=None):
+        return {'f0': f0, 'until': max(until, f0 + len(pop)), 'rest': rest, 'act': act or rest, 'pop': pop, 'centred': centred, 'anim': anim or [], 'done': False}
+    pg = pages(p); glow = {(n, a): (on, off) for on, off, n, a, _ in lit(p)}; screens = []
+    for n, g in enumerate(pg):
         f0 = max(0, round(g['start'] * FPS))
         if f0 >= end['frame']: break
-        screens.append((f0, g['k'], [[max(f0, round(t * FPS)), *c, False] for t, a, b in g['hits'] for c in [cut(g['text'], g['k'], a, b)] if c]))
-    card = [[round((end['beat'] + j * step) * per * FPS), *c, False] for j, (a, b) in enumerate(parts(END_TEXT, int(end['beats'] * 0.5 / step) + 1)) for c in [cut(None, 1, a, b)] if c]
-    layer = Image.new('RGBA', (W, H_REEL), (0, 0, 0, 0)); _follow(layer, p); box = layer.getbbox()
-    card.append([round((end['beat'] + (1 if end['beats'] > 2 else 0.5)) * per * FPS), layer.crop(box), box[0], box[1] - OV_TOP, False])
-    screens.append((end['frame'], 1, card))
+        mine = []
+        for t, a, b in g['hits']:
+            at = max(f0, round(t * FPS)); on, off = glow.get((n, a), (at, at))
+            if g['stat']:
+                rest = cut(lambda im: _stat_text(im, g, (a, b))); act = cut(lambda im: _stat_text(im, g, (a, b), LIME))
+                run = [cut(lambda im, v=v: _stat_text(im, g, (a, b), value=v)) for v in _count_up(tokens(g['text'])[0][0])[:-1]] if a == 0 else []
+                if rest: mine.append(sprite(at, off, rest, act, pop=(1.0,) * len(run) + SLAM if run else SLAM, anim=run))
+            else:
+                rest = cut(lambda im: _reel_text(im, g['text'], g['k'], (a, b)))
+                act = cut(lambda im: _reel_text(im, g['text'], g['k'], (a, b), LIME)) if off > at else None
+                if rest: mine.append(sprite(at, off, rest, act, pop=HOOK_SETTLE if g['k'] == 0 else SLAM, centred=g['k'] == 0))
+        screens.append((f0, mine))
+    card = [sprite(round((end['beat'] + j * step) * per * FPS), 0, c) for j, (a, b) in enumerate(parts(END_TEXT, int(end['beats'] * 0.5 / step) + 1))
+            for c in [cut(lambda im: _reel_text(im, None, 1, (a, b)))] if c]
+    card.append(sprite(round((end['beat'] + (1 if end['beats'] > 2 else 0.5)) * per * FPS), 0, cut(lambda im: _follow(im, p))))
+    screens.append((end['frame'], card))
     hud = _reel_hud(p, 0, 1, done=False).crop((0, OV_TOP, W, OV_TOP + OV_H)); x0, x1 = _segment(0, 1)
-    i = -1; base = mine = None; k = 0
+    i = -1; base = mine = None
     for g in range(total):
         while i + 1 < len(screens) and g >= screens[i + 1][0]:
-            i += 1; base = hud.copy(); k = screens[i][1]; mine = screens[i][2]
-        for sp in mine:
-            if not sp[4] and g - sp[0] >= len(SLAM): _stamp(base, sp[1], sp[2], sp[3]); sp[4] = True
+            i += 1; base = hud.copy(); mine = screens[i][1]
+        for sp in mine:  # what has been said becomes part of the still base, in its resting colour
+            if not sp['done'] and g >= sp['until']: _stamp(base, *sp['rest']); sp['done'] = True
         im = base.copy()
         ImageDraw.Draw(im).rectangle((x0, REEL_TOP - 40 - OV_TOP, x0 + (x1 - x0) * (g + 1) / total, REEL_TOP - 33 - OV_TOP), fill=LIME + (255,))
-        for f0, sprite, x, y, landed in mine:
-            age = g - f0
-            if landed or age < 0: continue
-            _pop(im, sprite, x, y, (SETTLE if k == 0 else SLAM)[age], k == 0)
+        for sp in mine:
+            age = g - sp['f0']
+            if sp['done'] or age < 0: continue
+            img, x, y = sp['anim'][age] if age < len(sp['anim']) else sp['act']
+            z = sp['pop'][age] if age < len(sp['pop']) else 1.0
+            if z == 1.0: _stamp(im, img, x, y)
+            else: _pop(im, img, x, y, z, sp['centred'])
+        if 0 < g <= SCAN:  # one lime line sweeps down the hook while it settles
+            y = round((REEL_TEXT_TOP - OV_TOP - 30) + (REEL_SAFE_BOTTOM - REEL_TEXT_TOP + 30) * (g / SCAN) ** 0.8)
+            ImageDraw.Draw(im, 'RGBA').rectangle((M, y, M + REEL_TEXT_W, y + 5), fill=LIME + (round(230 * (1 - g / (SCAN + 1))),))
         yield im
 
 
@@ -791,9 +898,9 @@ def _block(text, k):
     return kw, box_h, top
 
 
-def _reel_text(im, text, k, words=None):
+def _reel_text(im, text, k, words=None, color=IVORY):
     kw, box_h, top = _block(text, k)
-    return rich(im, END_TEXT if text is None else text, M, top, REEL_TEXT_W, box_h, shadow=True, words=words, **kw)[0]
+    return rich(im, END_TEXT if text is None else text, M, top, REEL_TEXT_W, box_h, shadow=True, words=words, color=color, **kw)[0]
 
 
 def _reel_hud(p, k, n, done=True):
@@ -803,22 +910,24 @@ def _reel_hud(p, k, n, done=True):
         x0, x1 = _segment(j, n)
         d.rectangle((x0, REEL_TOP - 40, x1, REEL_TOP - 33), fill=LIME + (255,) if j < k or (j == k and done) else (255, 255, 255, 90))
     chip(im, p.get('category', 'Science'), M, REEL_TOP + 10, size=26)
-    watermark(im, (W - M, REEL_TOP + 10 + 22), 26, 'rm')
+    watermark(im, (M + REEL_TEXT_W, REEL_TOP + 10 + 22), 26, 'rm')  # inside the column both players leave free
     return im
 
 
 def _segment(j, n):
-    seg_w = (W - 2 * M - (n - 1) * 10) / n; x0 = M + j * (seg_w + 10)
+    seg_w = (REEL_TEXT_W - (n - 1) * 10) / n; x0 = M + j * (seg_w + 10)
     return x0, x0 + seg_w
 
 
 def _follow(im, p=None):
     """End card's second line: the follow prompt, under the tagline; then, when the draft has the Telegram
-    funnel, one small line pointing to the daily brief and its sources."""
+    funnel, one small line pointing to the daily brief and its sources. Neither names a platform: the reel is
+    also a YouTube Short."""
     y = _reel_text(Image.new('RGBA', (W, H_REEL)), None, 1); d = ImageDraw.Draw(im)
-    d.text((M, y + 34), 'FOLLOW ' + handle().upper(), font=font(44, 'mono'), fill=LIME + (255,))
+    f, line = fit_line(d, end_line(), REEL_TEXT_W, 'mono', 44, 30)
+    d.text((M, y + 34), line, font=f, fill=LIME + (255,))
     if ((p or {}).get('funnel') or {}).get('telegram'):
-        f, line = fit_line(d, FUNNEL_TEXT, REEL_TEXT_W, 'mono', 28, 20)
+        f, line = fit_line(d, REEL_FUNNEL_TEXT, REEL_TEXT_W, 'mono', 28, 20)
         d.text((M, y + 106), line, font=f, fill=IVORY + (255,))
 
 
@@ -900,22 +1009,69 @@ def _camera(p):
     """FFmpeg expressions for the moving background, cut to the same grid as the text: on every cut the
     picture whips to another part of the photo and punches in, then drifts; it breathes on every beat
     of the music and shakes once under the hook. Returns (zoom, pan -1..1, cut times in seconds)."""
-    segs = plan(p); per = period(p)
+    segs = plan(p); per = period(p); voiced = bool(narration(p))
     look = [0.0, -0.8, 0.75, -0.4, 0.85, 0.1, -0.7]
     zoom, pan = [], []
     prev = 0.0
     for k, s in enumerate(segs):
         t0 = s['frame'] / FPS; d = s['frames'] / FPS; u = f'(t-{t0:.4f})'
-        z0, z1 = (1.06, 1.15) if k % 2 == 0 else (1.19, 1.1)
-        fx = look[k % len(look)]; drift = -0.14 if fx > 0 else 0.14
-        zoom.append(f'{z0}+{(z1 - z0) / d:.5f}*{u}+0.05*exp(-9*{u})')
+        loop = voiced and s.get('end')  # the end card looks where the reel opened, so a replay starts on a match cut
+        z0, z1 = (1.06, 1.15) if k % 2 == 0 or loop else (1.19, 1.1)
+        fx = look[0 if loop else k % len(look)]; drift = -0.14 if fx > 0 else 0.14
+        kick = '0.16*exp(-13*' if voiced and k == 0 else '0.05*exp(-9*'  # a narrated reel opens on a snap zoom-out: motion inside the first 0.3 s
+        zoom.append(f'{z0}+{(z1 - z0) / d:.5f}*{u}+{kick}{u})')
         pan.append(f'{fx}+{drift / d:.5f}*{u}' + (f'+{prev - fx:.4f}*exp(-20*{u})' if k else ''))
         prev = fx + drift
     def pick(exprs):
         out = exprs[-1]
         for k in range(len(segs) - 2, -1, -1): out = f"if(lt(t,{segs[k + 1]['frame'] / FPS - 0.001:.4f}),{exprs[k]},{out})"
         return out
-    return pick(zoom) + f'+0.014*exp(-9*mod(t,{per:.5f}))', pick(pan), [s['frame'] / FPS for s in segs[1:]]
+    zoom = pick(zoom) + f'+0.014*exp(-9*mod(t,{per:.5f}))'
+    if voiced:  # punch in on the key words, never past what the prepared picture can show
+        zoom = f"min({ZOOM_MAX},{zoom}" + ''.join(f'+{PUNCH}*gte(t,{t:.3f})*exp(-7*(t-{t:.3f}))' for t in punches(p)) + ')'
+    return zoom, pick(pan), [s['frame'] / FPS for s in segs[1:]]
+
+
+PUNCH = 0.045  # how far the camera jumps in on a key word (4.5%), easing back over about a third of a second
+
+
+def punches(p):
+    """Seconds at which the camera punches in under a narration: when a highlighted phrase or a stat card
+    lands. Never within 0.45 s of a cut (the cut already punches) and at least 1.2 s apart."""
+    if not narration(p): return []
+    cuts = [s['frame'] / FPS for s in plan(p)]; out = []
+    for g in pages(p)[1:]:
+        toks = tokens(g['text'])
+        for t, a, b in g['hits']:
+            if not (toks[a][1] or (g['stat'] and a == 0)): continue
+            if all(abs(t - c) >= 0.45 for c in cuts) and all(t - x >= 1.2 for x in out): out.append(round(t, 3))
+    return out
+
+
+def sentence_starts(p):
+    """Seconds at which each sentence of the narration starts (the first is 0.0)."""
+    words = narration(p)['words']
+    return [0.0] + [round(words[i + 1][1], 3) for i, w in enumerate(words[:-1]) if _ends(w[0])]
+
+
+def sfx_cues(p):
+    """Where the narrated reel's sound effects go, [(seconds, kind)] for sfx.build: an impact under the hook
+    on the first frame, a whoosh on the cuts that open a sentence (not on the cuts inside one, and at least
+    2 s apart), a lighter hit when a stat card lands, a riser through the pause into the last sentence, and
+    a whoosh onto the end card. Decision points only."""
+    if not narration(p): return []
+    segs = plan(p); cuts = [s['frame'] / FPS for s in segs[1:-1]]; starts = sentence_starts(p); per = period(p)
+    out = [(0.0, 'impact')]
+    reveal = starts[-1] if len(starts) > 2 and starts[-1] > 3 else None
+    if reveal is not None: out.append((reveal, 'riser'))
+    for g in pages(p)[1:]:
+        if g['stat']: out.append((round(g['start'], 3), 'hit'))
+    for c in cuts:
+        if not any(abs(c - t) <= per / 2 + 0.12 for t in starts[1:]): continue
+        if reveal is not None and abs(c - reveal) < 1.0: continue  # the riser owns that moment
+        if all(abs(c - t) >= (0.5 if k == 'hit' else 2.0) for t, k in out if k != 'riser'): out.append((round(c, 3), 'whoosh'))
+    out.append((round(segs[-1]['frame'] / FPS, 3), 'whoosh'))
+    return sorted(out)
 
 
 ZOOM_MAX = 1.28  # the background is prepared this much larger than the frame, so zooming in never upscales
@@ -932,18 +1088,43 @@ def _bg_size():
     return cw, hs
 
 
+MAX_SHOTS = 6  # stock clips in one reel: one per sentence of the narration at most
+
+
+def shots(p, clips):
+    """Which clip is behind each cut of the reel: a list of clip indexes, one per plan() entry. A clip found
+    for a sentence of the narration (its 'shot': the sentence numbers it was searched for) plays while that
+    sentence is spoken, so the picture follows the words; a sentence without its own clip takes the next
+    clip in turn, as do reels without a voice or without such clips. The end card returns to the first shot."""
+    segs = plan(p); n = len(clips)
+    if not narration(p) or not any(c.get('shot') for c in clips): return [k % n for k in range(len(segs))]
+    starts = sentence_starts(p); out = []; spare = 0
+    for k, s in enumerate(segs):
+        if s.get('end'): out.append(out[0] if out else 0); continue
+        t = s['frame'] / FPS + 0.25; sent = max(i for i, x in enumerate(starts) if x <= t or i == 0)
+        mine = [i for i, c in enumerate(clips) if sent in (c.get('shot') or [])]
+        if not mine:
+            mine = [spare % n]; spare += 1
+            if out and mine[0] == out[-1] and n > 1: mine = [spare % n]; spare += 1
+        out.append(mine[0])
+    return out
+
+
 def footage(p, clips, folder):
     """Pre-scale the stock clips ONCE into the reel's moving background: one silent video, cut on the reel's
     own cuts (plan), clip after clip in turn (each returns later in the reel from where it stopped), cover-cropped
     to 9:16, graded like the photos and sunk halfway into obsidian so every caption reads. `clips` is
     [{'path', 'seconds'}]. Returns the file, or None when FFmpeg cannot make it (the reel then uses the still)."""
-    clips = [c for c in clips or [] if c.get('path') and Path(c['path']).exists() and float(c.get('seconds') or 0) >= 1][:4]
+    clips = [c for c in clips or [] if c.get('path') and Path(c['path']).exists() and float(c.get('seconds') or 0) >= 1][:MAX_SHOTS]
     if not clips or not shutil.which('ffmpeg'): return None
     cw, hs = _bg_size(); pw, ph = 2 * round(cw * BG_SCALE / 2), 2 * round(hs * BG_SCALE / 2)
-    segs = plan(p); used = [0.0] * len(clips); args = []; chains = []
+    segs = plan(p); used = [0.0] * len(clips); args = []; chains = []; order = shots(p, clips); last = None
     for k, s in enumerate(segs):
-        i = k % len(clips); d = s['frames'] / FPS; length = float(clips[i]['seconds'])
+        i = order[k]; d = s['frames'] / FPS; length = float(clips[i]['seconds'])
+        if narration(p) and s.get('end'): used[i] = 0.0  # the end card sits on the reel's opening shot: a replay starts on a match cut
+        elif i == last and used[i] + d + 1.0 <= length - 0.1: used[i] += 1.0  # the same clip across a cut: jump ahead, so the cut still shows
         if used[i] + d > length - 0.1: used[i] = 0.0  # the clip ran out: start it again
+        last = i
         args += (['-stream_loop', '-1'] if d > length - 0.1 else []) + ['-ss', f'{used[i]:.3f}', '-t', f'{d + 0.5:.3f}', '-i', str(clips[i]['path'])]
         used[i] += d
         chains.append(f"[{k}:v]fps={FPS},scale={pw}:{ph}:force_original_aspect_ratio=increase:flags=bilinear,crop={pw}:{ph},setsar=1,format=yuv420p,"
