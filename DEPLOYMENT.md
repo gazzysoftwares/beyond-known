@@ -89,15 +89,17 @@ Repository → Settings → Secrets and variables → Actions.
 | `TELEGRAM_CHANNELS` | optional – empty = built-in 16 channels (@scihubAI and the 15 channels of the "Tech" folder). `TELEGRAM_FOLDERS` accepts `t.me/addlist/…` links, but Telegram's public folder page doesn't list its channels, so list @usernames instead |
 | `VIRAL_LIFT`, `PERFORMANCE_DAYS` | optional – `1.5`, `45`: how much better than average a niche must do, over how many days, to be kept going |
 | `CONTENT_FORMAT` | optional – `both` (default: one approved story is posted as a reel and, at a later run, as a carousel), `reel`, `carousel` (that format only) or `alternate` (one format a day). **If this variable is set to `alternate` from before, delete it or set `both`** |
-| `VOICEOVER` | optional – `auto` (default: reels are narrated by the local Kokoro engine; nothing hosted is called), `off`, or `gemini` (Gemini TTS first, Kokoro behind it; read "Narrated reels" before choosing it) |
-| `VOICE_NAME`, `VOICE_SPEED` | optional – `af_heart`, `1.15`: the Kokoro narrator and its reading speed. Keep one voice: it is the account's character |
+| `VOICEOVER` | **set to `gemini`**: Gemini TTS narrates (free tier), Kokoro is the automatic fallback, captions are aligned word by word. `auto` (the code's default) = Kokoro only, nothing hosted is called; `off` = music only. Read "Narrated reels" |
+| `VOICE_GEMINI_NAME`, `GEMINI_TTS_MODEL`, `TTS_DAILY_REQUEST_LIMIT` | optional – `Puck` (the Gemini narrator: one of the 30 prebuilt voices; keep one), empty (= `gemini-3.8-flash-tts`, then `-lite`), `3` |
+| `VOICE_NAME`, `VOICE_SPEED`, `VOICE_PROSODY` | optional – `af_heart`, `1.15`, `on`: the Kokoro narrator (the fallback), its average reading speed, and the sentence-by-sentence read with pauses (`off` = one flat run) |
+| `REEL_SFX`, `REEL_END_LINE` | optional – `on` (generated whoosh/impact/riser under a narrated reel), `Follow Beyond Known` (the end card's line; the reel is also a YouTube Short, so name no platform) |
 | `REEL_VIDEO` | optional – `auto` (default: stock footage behind the reel when drafts are reviewed and a footage key is set), `true`, `false` (always the still photo) |
-| `REEL_MAX_SECONDS` | optional – `30`: the longest a narrated reel may be (the script is written for 15-25 s). Raise it only together with a longer script |
+| `REEL_MAX_SECONDS` | optional – `30`: the longest a narrated reel may be (the script is written for 15-25 s; never over 59, so it is always a valid Short). Raise it only together with a longer script |
 | `IG_AI_LABEL` | optional – `true`: narrated reels are published with Instagram's "AI info" label; `false` = you add it by hand |
 | `POST_GAP_MINUTES` | optional – `120`: minimum time between the reel and the carousel of one story |
 | `IG_STORIES`, `IG_SEED_COMMENT` | optional – `true`, `true`: after each feed post, share it as a Story and post the draft's question as the first comment. Both are best effort and never fail a post; `false` switches one off |
 | `IG_TRIAL_REELS` | optional – `off` (default), `manual` or `auto`: publish reels as trial reels (non-followers first) |
-| `FUNNEL` | optional – on by default when `TELEGRAM_POST_CHAT_ID` is set: captions, the end slide and the reel end card point to the Telegram channel ("link in bio"); `off` removes it |
+| `FUNNEL` | optional – on by default when `TELEGRAM_POST_CHAT_ID` is set: captions and the end slide point to the Telegram channel ("link in bio"), the reel end card names it without those words (the reel also plays outside Instagram); `off` removes it |
 | `NEWSLETTER_URL` | optional – an https sign-up link, added to the Telegram channel post and shown in the review |
 | `SPONSOR_NAME`, `SPONSOR_URL`, `SPONSOR_LINE`, `SPONSOR_PAID_LABEL` | optional – the sponsor slot (off while `SPONSOR_NAME` is empty), see "Reach and money" |
 | `MEDIA_KIT_DAYS` | optional – `7`: how often the media kit is rebuilt and sent to you (`0` = off) |
@@ -187,42 +189,101 @@ Supabase project from pausing.
   without the voiceover, and then posts with a music-only reel rather than not at all), is checked for length and
   clichés, and is sent to the voice engine exactly as it was checked. Order of work: voice, then music
   (analysed for the reel's real length), then footage, then the render, then the mix.
-  - *Engines*: the default (`VOICEOVER=auto`) is **Kokoro-82M** through `kokoro-onnx` on the runner's CPU (model and
-    code Apache 2.0, no key, no quota; `requirements-voice.txt`, installed by its own workflow step that may
-    fail without stopping the run; the two model files, about 350 MB, are pinned by SHA-256 in `voice.py` and
-    kept in the Actions cache). It reports the length of every phoneme, so word times come from the engine,
-    and the same text always gives the same audio. It costs nothing and cannot be billed. **Gemini TTS**
-    (`gemini-3.8-flash-tts`, then `-lite`) is used only with `VOICEOVER=gemini`, with Kokoro behind it. Google's
-    price list shows it as free of charge on the free tier (checked 2026-12-12), but the free daily limit for
-    TTS is not in the documentation (it is shown per project at https://aistudio.google.com/rate-limit), and a
-    key whose Google project has billing switched on is charged for it, so check both before you opt in
-    (the code allows at most `TTS_DAILY_REQUEST_LIMIT`=3 requests a day). It returns audio only, so word
-    times are estimated from syllables and pinned to the pauses in the audio: right at phrase starts, only
-    rough inside a phrase (measured against Kokoro's own times: median 0.1 s off, up to 0.4 s), so with this
-    engine each caption page lands whole instead of word by word. It is also a different narrator. Its request format follows Google's documentation but has **not been run
-    against the live API** from here. When every engine fails, or the audio's length is implausible for its
-    word count, the reel is made exactly as before: music only. The day never fails for the voice.
+  - *Engines*: `VOICEOVER=gemini` (the repository's setting) means **Gemini TTS first, Kokoro behind it, captions
+    aligned word by word**. `VOICEOVER=auto` (the code's default, so a fork never calls a hosted API) is Kokoro
+    only; `off` is music only.
+    - **Gemini TTS** (`voice.gemini`): `gemini-3.8-flash-tts`, then `gemini-3.8-flash-lite-tts` (its own quota),
+      the two newest TTS models, both listed "Free of charge" on the free tier
+      (https://aistudio.google.com/docs/pricing, checked 2026-12-12). The request is the documented one
+      (https://aistudio.google.com/docs/speech-generation): `POST …/v1beta/interactions`, the key in the
+      `x-goog-api-key` header, `response_format: {type: audio}`, one prebuilt voice in
+      `generation_config.speech_config`, and the delivery in two places the docs give for it: a one-line
+      `speech_metadata.style` (an energetic, curious science storyteller: pitch rising on the surprising
+      words, a fast first sentence, natural pauses, a beat before the last sentence, a warm close; the docs
+      advise against long "director's notes" with these models, so it stays one line) and marks inside the
+      transcript: the key word of each highlighted phrase in CAPITALS (emphasis) and `<short pause>` before
+      the last sentence. Nothing else is added to the fact-checked script. The voice is **Puck** ("Upbeat" in
+      the docs' list of 30), `VOICE_GEMINI_NAME` changes it; keep one, it is the account's narrator. Each
+      model is asked once, never retried: HTTP 429 (quota), any other refusal, a timeout (10 s to connect,
+      60 s to answer) or a reply without audio (a blocked script) all move on, and after the second model
+      Kokoro narrates. At most `TTS_DAILY_REQUEST_LIMIT`=3 attempts a day. **Cost:** free while the key's
+      Google project has no billing account; a project with billing is charged for TTS, and the free daily
+      limit is not published (see it per project at https://aistudio.google.com/rate-limit). The request
+      has **not been run against the live API** from the development machine: the first cloud run is the test
+      (look for "Narration: Gemini Puck … word times from the aligner" in the log; "Voice engine gemini
+      unavailable (…)" names the reason when Kokoro took over).
+    - **Word times for Gemini's audio** (`voice.align`): Gemini returns audio only, so a small local model
+      lines it up with the script: faster-whisper `tiny.en` (MIT, int8, CPU, about 78 MB, pinned by
+      revision and SHA-256, `requirements-align.txt`, installed and cached by its own workflow steps only
+      when `VOICEOVER=gemini`). It is forced alignment: the model is told the words and asked when each is
+      said, then sentence starts are moved onto the pauses FFmpeg finds. Measured against Kokoro's exact
+      word times on six scripts (369 words): **median 38 ms off, 90% within 128 ms, 72% within two video
+      frames**, about 1.5 s of work. The same pass says whether the audio is the script at all (confidence
+      about 0.9 for the right script, 0.1 for another; under 0.5 the audio is refused and Kokoro narrates).
+      If the aligner is not installed the times are estimated from syllables and pauses and each caption
+      page lands whole.
+    - **Kokoro-82M** (`voice.kokoro`, the fallback and the default without the variable): `kokoro-onnx` on
+      the runner's CPU (model and code Apache 2.0, no key, no quota, nothing that can be billed;
+      `requirements-voice.txt`; the two model files, about 350 MB, pinned by SHA-256 and kept in the Actions
+      cache). It reports the length of every phoneme, so its word times are exact, and the same text always
+      gives the same audio. It no longer reads the script in one flat run (`voice.prosody`,
+      `VOICE_PROSODY=off` restores that): every sentence is its own read with its own pace (hook 8% faster,
+      short sentences slower, long ones faster, a sentence with a highlighted phrase 5% slower, the last one
+      slowest) and its own pitch (up to 5% up or down, the hook highest), with real pauses between them.
+      Measured on six scripts, flat read against the new one: pauses between sentences 0.07 s → 0.36 s
+      (0.54 s before the last sentence); pitch spread 2.83 → 2.93 semitones (standard deviation), 9.1 → 9.7
+      semitones (5th-95th percentile). The pauses are the audible change; the pitch gain is small, because
+      this voice already moved inside a sentence. It is still a synthetic read: Gemini is the expressive one.
+    When every engine fails, or the audio's length is implausible for its word count, the reel is made as
+    before: music only. The day never fails for the voice.
   - *Picture*: speech starts on frame 1 (leading silence is cut; audio that starts later than 0.3 s is
     refused) while the hook stands whole on screen. After the opening sentence the script lands word by
-    word as it is spoken, up to four words to a page, in the same slam and marker style, inside the same
-    safe zones. Caption times are in the package (`reel_voice.words`: word, start, end, highlighted). The
-    cuts still land on the music's beat: at the beat nearest each sentence or phrase start, 1.1-3.2 s apart.
+    word as it is spoken, up to four words to a page, inside the safe zones. Caption times are in the
+    package (`reel_voice.words`: word, start, end, highlighted). The edit (all in `design.py`):
+    - *Active word*: the word being spoken is lime and turns ivory when the next one lands (`design.lit`);
+      the writer's key phrases keep their lime marker. Words still slam in on their own frame.
+    - *Stat card*: a number that is spoken (highlighted by the writer, or any figure of two digits or
+      more; not a year, not "Artemis 3") gets the screen: the figure huge in lime, counting up to the exact
+      value in a quarter of a second, what it counts under it. At most two per reel.
+    - *First second*: the picture snaps out from a 16% punch-in within 0.3 s, the hook lands from 10% over
+      and a lime scan line crosses it, with a low impact under the first word.
+    - *Cuts*: on the music's beat, at the beat nearest each sentence or phrase start, 1.1-2.6 s apart, so
+      something changes every 1.5-3 s; the camera also punches in 4.5% when a key phrase or a stat card
+      lands (never within 0.45 s of a cut).
+    - *Footage follows the voice*: the writer gives one stock-video search per sentence (`video_queries`);
+      the clip found for a sentence plays while that sentence is spoken (`design.shots`).
+    - *Loop*: the end card sits on the reel's opening shot and the sound ends on a 0.35 s fade, so a replay
+      starts on a match cut; the script's last sentence is written to hand back to the first.
   - *Sound*: the music is held 8 dB down and ducked further under every word by a compressor keyed by the
-    voice (FFmpeg `sidechaincompress`); it swells back in the pauses and on the end card. The sum is brought
-    to -14 LUFS in two passes.
+    voice (FFmpeg `sidechaincompress`); it swells back in the pauses and on the end card. Sound effects
+    (`sfx.py`, `REEL_SFX=off` removes them) are generated from noise and sine waves in plain Python, so
+    there is nothing to license or credit: an impact on the first frame, a whoosh on the cuts that open a
+    sentence (at least 2 s apart, never on every cut), a lighter hit under a stat card, a riser through the
+    pause into the last sentence and a whoosh onto the end card. They are mixed under the voice, never
+    ducked. The sum is brought to -14 LUFS in two passes.
+  - *One master for Reels and YouTube Shorts*: text stays inside x 76-888, y 290-1200 of the 1080x1920
+    frame. That clears Instagram's bars and Google's own safe-zone overlay for vertical video on YouTube
+    (288 px top, 672 bottom, 48 left, 192 right;
+    https://services.google.com/fh/files/misc/universalsafezones-youtube.pdf; it is published for ads, the
+    strictest figures Google gives). Only the thin progress bar sits above it. Nothing in the frames names
+    a platform: the end card says "Follow Beyond Known" (`REEL_END_LINE` changes it) and, with the funnel,
+    "Daily brief + every source on Telegram" without "link in bio". A reel is never longer than 59 s,
+    whatever `REEL_MAX_SECONDS` says. Uploading to YouTube is not built: it needs your Google OAuth client.
   - *Disclosure*: Meta asks for a label on realistic-sounding AI audio. A narrated reel is published with
     `is_ai_generated=true` (the "AI info" label; if Instagram refuses the parameter the reel still posts and
     you are told to add the label by hand; its Story share asks for the label too), and the caption credits say "Reel narration: AI-generated voice".
-  - `mode: refresh-audio` on a narrated draft makes the Kokoro voice again (same text, same audio) and mixes
+  - `mode: refresh-audio` on a narrated draft makes the Kokoro voice again (same text, same audio; only when Kokoro
+    narrated it) and mixes
     it with the new track; a voice that cannot be reproduced exactly (Gemini, or Kokoro not installed)
     makes it stop without changing anything, because the captions are part of the picture.
-- **Stock footage behind the reel** (`footage.py`, `REEL_VIDEO`): 2-4 clips from the Pixabay Videos API
+- **Stock footage behind the reel** (`footage.py`, `REEL_VIDEO`): 2-4 clips (under a narration up to 6, one per
+  spoken sentence where its search finds one; a sentence without its own clip takes the next in turn) from the Pixabay Videos API
   (`https://pixabay.com/api/videos/`, the same `PIXABAY_API_KEY`; Pixabay Content License: free use and
   edits, no credit required, credited anyway as "Reel footage: … on Pixabay") and, only when
   `PEXELS_API_KEY` is set, Pexels. Searched with the draft's `video_queries` and `image_queries`; kept when
   portrait or croppable to 9:16, 3 s or longer (15 s or shorter is preferred), no people, faces, logos,
   brands, watermarks or on-screen text by their tags; the AI judge then looks at one thumbnail frame per
-  clip (one extra AI request) and fewer than two fitting clips means none. Clips are downloaded (never
+  clip (one extra AI request, up to 10 thumbnails under a narration) and fewer than two fitting clips means none. Clips are downloaded (never
   hotlinked) to a temporary folder outside `output/` (45 MB per clip, 110 MB per reel, https, hosts
   `pixabay.com`/`pexels.com` and their subdomains only, redirects checked, timeouts), pre-scaled once into
   one graded, darkened background video cut on the reel's own cuts, and deleted. They are used only inside
@@ -277,7 +338,8 @@ on, followers don't see the reel (and its Story is skipped), so turn it on only 
 **Telegram funnel.** The channel in `TELEGRAM_POST_CHAT_ID` is the audience the account owns (it does
 not depend on Instagram's algorithm). When it is set, every caption gets one short rotating line that
 points to the daily brief and its source links on Telegram, and the carousel's end slide and the reel's
-end card say the same in one small line. Instagram captions can't link, so the line says "link in
+end card say the same in one small line (the reel's without "link in bio": it is also posted outside
+Instagram). Instagram captions can't link, so the caption and the end slide say "link in
 bio": **put the channel's link (`https://t.me/<channel>`) in the Instagram bio**. `NEWSLETTER_URL` adds
 a sign-up link to the Telegram post and to the review message.
 
