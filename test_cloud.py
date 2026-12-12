@@ -1218,7 +1218,8 @@ class TwoFormatTests(unittest.TestCase):
 
     def test_without_review_the_carousel_follows_at_a_later_run(self):
         ig = FakeIG()
-        with patch.dict(os.environ, {'REQUIRE_APPROVAL': 'false'}), patch.object(main, 'ig', ig):
+        with patch.dict(os.environ, {'REQUIRE_APPROVAL': 'false', 'TELEGRAM_POST_CHAT_ID': '@thebeyondknown'}), patch.object(main, 'ig', ig), \
+             patch.object(main.review, 'post_to_channel', side_effect=AssertionError('no channel post without review, as before')):
             main.daily(); main.daily()
             j = self.job(); self.assertEqual(j['status'], 'approved'); self.assertEqual(self.kinds(ig), ['REELS']); self.assertEqual(self.host.deleted, [])
             self.age(); main.daily(); main.daily()
@@ -1359,10 +1360,12 @@ class MoneyTests(unittest.TestCase):
 
     def test_sponsor_never_appears_on_health_stories(self):
         with patch.dict(os.environ, {**self.SPONSOR, 'TELEGRAM_POST_CHAT_ID': '@thebeyondknown'}):
-            for cat in ('Health & Mind', ' health & mind '):
+            for cat in ('Health & Mind', ' health & mind ', 'Health and Mind', 'Health', 'Psychology', 'Medicine', 'HEALTH & MIND', 'Science', '', None):  # fails closed: only known non-health categories carry a sponsor
                 p = self.pkg(category=cat)
                 self.assertNotIn('sponsor', p); self.assertNotIn('Sponsored', main.caption(p)); self.assertNotIn('Sponsored', main.channel_caption(p)); self.assertNotIn('Acme', json.dumps(p))
                 self.assertEqual(main.paid_label(p), {}); self.assertIn('funnel', p)  # the channel pointer is ours, not an ad: it stays
+            for cat in main.CATEGORIES:
+                self.assertEqual('sponsor' in self.pkg(category=cat), cat != 'Health & Mind', cat)
             stale = main.monetise(dict(self.pkg(), category='Health & Mind'))  # a sponsor left over in a package is removed, too
             self.assertNotIn('sponsor', stale)
             sponsored = self.pkg(category='Space')
@@ -1397,6 +1400,15 @@ class MoneyTests(unittest.TestCase):
         self.assertEqual(real.containers[cid]['media_type'], 'CAROUSEL'); self.assertNotIn('is_paid_partnership', real.containers[cid])
         note.assert_called_once(); self.assertIn('Paid partnership', note.call_args[0][0])
         self.assertFalse(any(x.get('is_paid_partnership') for x in seen if x.get('is_carousel_item')))  # the label belongs to the post, not its slides
+        self.assertEqual(sum(1 for x in seen if x.get('is_carousel_item')), 2)  # the slides are not uploaded again for the retry
+        class Processing(FakeIG):  # accepted at first, then the labelled container fails while Instagram processes it
+            def __call__(self, method, path, params):
+                if method == 'GET' and self.containers.get(path, {}).get('is_paid_partnership'): return {'status_code': 'ERROR'}
+                return super().__call__(method, path, params)
+        ig = Processing()
+        with patch.dict(os.environ, BASE_ENV), patch.object(main, 'ig', ig), patch.object(main.review, 'notify') as note:
+            cid = main.create_container(['https://media.example/r.mp4'], 'reel', 'Cap', {'is_paid_partnership': 'true'})
+        self.assertNotIn('is_paid_partnership', ig.containers[cid]); note.assert_called_once()
 
 
 class MediaKitTests(unittest.TestCase):
@@ -1448,7 +1460,10 @@ class MediaKitTests(unittest.TestCase):
     def test_kit_degrades_section_by_section(self):
         with patch.object(main, 'ig', self.ig(deny=('insights',))): kit = main.media_kit(self.st)  # no insights permission
         self.assertEqual(sorted(kit['unavailable']), ['audience', 'totals']); self.assertIn('profile', kit); self.assertEqual(kit['posts']['posts'], 4)
-        text = self.sent.call_args[0][0]; self.assertIn('Followers: 1,500', text); self.assertIn('instagram_business_manage_insights', text); self.assertIn('Average reel', text)
+        text = self.sent.call_args[0][0]; self.assertIn('Followers: 1,500', text); self.assertIn('- totals: the token needs the instagram_business_manage_insights permission', text); self.assertIn('Average reel', text)
+        window = self.ig(); odd = lambda m, path, params: (_ for _ in ()).throw(main.IGError('Instagram HTTP 400 (code 100: There cannot be more than 30 days between since and until)', 100, 400)) if 'since' in params else window(m, path, params)
+        with patch.object(main, 'ig', odd): kit = main.media_kit(self.st)  # any other refusal is reported as what it is, not as a missing permission
+        self.assertIn('30 days', kit['unavailable']['totals']); self.assertNotIn('permission', kit['unavailable']['totals']); self.assertIn('audience', kit)
         with patch.object(main, 'ig', side_effect=RuntimeError('Instagram HTTP 500')): kit = main.media_kit(self.st)  # Instagram down: our own numbers remain
         self.assertEqual(sorted(kit['unavailable']), ['audience', 'profile', 'totals']); self.assertEqual(kit['posts']['top_posts'][0]['url'], '')
         self.assertEqual(json.loads(self.st.get_setting('media_kit')['value'])['unavailable'], kit['unavailable'])

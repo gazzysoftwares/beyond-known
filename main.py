@@ -606,7 +606,8 @@ def refresh_audio():
         try:
             host.delete([o['object_key'] for o in old]);st.mark_media_deleted([o['id'] for o in old])
         except Exception as e: LOG.warning('Old draft media cleanup deferred: %s',e)
-        review.send_review(day,token,[video],caption(p),p,'reel')
+        note='\n\n(The reel was re-sent with its new soundtrack. One approval still covers the reel and the carousel you saw before.)' if len(job_parts(job))>1 else ''
+        review.send_review(day,token,[video],caption(p)+note,p,'reel')
         LOG.info('Reel for %s now has audio (%s); sent for review again',day,(p.get('music') or {}).get('credit') or 'built-in ambient pad')
     finally: RUN['store']=None;st.close()
 
@@ -647,7 +648,9 @@ def monetise(p):
     variable changes before the post goes out: the funnel to the Telegram channel (the audience we own),
     the newsletter link and the sponsor. This runs after the writer and the fact-check and nothing here
     is ever sent to the AI, so a sponsor cannot influence which story is chosen or how it is checked.
-    A sponsor is never shown on a Health & Mind story: no implied medical endorsement."""
+    A sponsor is never shown on a Health & Mind story: no implied medical endorsement. The category is
+    the writer's free text, so this fails closed: a sponsor appears only when the category is exactly one
+    of the known non-health CATEGORIES ("Health", "Psychology" or anything unrecognised gets none)."""
     p.pop('funnel',None);p.pop('sponsor',None);funnel={}
     try: ch=review.channel()
     except RuntimeError: ch=''
@@ -655,9 +658,11 @@ def monetise(p):
     if web(env('NEWSLETTER_URL')): funnel['newsletter']=web(env('NEWSLETTER_URL'))
     if funnel: p['funnel']=funnel
     name=clip(env('SPONSOR_NAME'),40) if env('SPONSOR_NAME') else ''
-    if name and str(p.get('category','')).strip().lower()!='health & mind':
+    if name and str(p.get('category','')).strip().casefold() in SPONSOR_CATEGORIES:
         p['sponsor']={'name':name,'line':clip(env('SPONSOR_LINE'),160) if env('SPONSOR_LINE') else '','url':web(env('SPONSOR_URL')),'label':on('SPONSOR_PAID_LABEL')}
     return p
+
+NO_SPONSOR='Health & Mind'
 
 def sponsor_text(p):
     """The disclosure line: always the word 'Sponsored' and the sponsor's name, in plain sight."""
@@ -828,17 +833,6 @@ def paid_label(p):
     s=p.get('sponsor') or {}
     return {'is_paid_partnership':'true'} if s.get('name') and s.get('label',True) else {}
 
-def create_feed_container(params, partner=None):
-    """One container; with the paid-partnership label when the post is sponsored. An account that may not
-    use the label still posts (the caption carries the disclosure) and the owner is told to add it by hand."""
-    user=env('IG_USER_ID')
-    if partner:
-        try: return ig('POST',user+'/media',{**params,**partner})['id']
-        except RuntimeError as e:
-            LOG.warning('Instagram refused the paid-partnership label (%s); creating the post without it',e)
-            review.notify('⚠️ Instagram refused the "Paid partnership" label on today\'s sponsored post. The caption still says "Sponsored"; add the label by hand in the app (Edit > Add paid partnership label).')
-    return ig('POST',user+'/media',params)['id']
-
 def create_container(urls,fmt,cap,partner=None):
     user=env('IG_USER_ID')
     if not user.isdigit(): raise RuntimeError('Set numeric IG_USER_ID')
@@ -846,14 +840,23 @@ def create_container(urls,fmt,cap,partner=None):
     if not urls: raise RuntimeError(f'No uploaded media for the {fmt}')
     if fmt=='reel':
         trial=trial_reels()  # a trial reel goes to non-followers only, so it is not also pushed to the feed
-        cid=create_feed_container({'media_type':'REELS','video_url':urls[0],'caption':cap,
-                                   **({'trial_params':json.dumps({'graduation_strategy':trial})} if trial else {'share_to_feed':'true'})},partner)
+        params={'media_type':'REELS','video_url':urls[0],'caption':cap,**({'trial_params':json.dumps({'graduation_strategy':trial})} if trial else {'share_to_feed':'true'})}
     else:
         # Create every child first so Meta processes them in parallel, then wait on each.
         children=[ig('POST',user+'/media',{'image_url':url,'is_carousel_item':'true'})['id'] for url in urls]
         for child in children: wait_container(child)
-        cid=create_feed_container({'media_type':'CAROUSEL','children':','.join(children),'caption':cap},partner)
-    wait_container(cid);return cid
+        params={'media_type':'CAROUSEL','children':','.join(children),'caption':cap}
+    def make(extra):
+        cid=ig('POST',user+'/media',{**params,**extra})['id'];wait_container(cid);return cid
+    if partner:
+        # `partner` asks for Instagram's paid-partnership label on a sponsored post. An account that may not
+        # use it (refused at once, or the container fails in processing) still posts: the caption carries the
+        # disclosure and the owner is told to add the label by hand. A processing timeout is not retried.
+        try: return make(partner)
+        except RuntimeError as e:
+            LOG.warning('Instagram did not accept the paid-partnership label (%s); creating the post without it',e)
+            review.notify('⚠️ Instagram did not accept the "Paid partnership" label on today\'s sponsored post. The caption still says "Sponsored"; add the label by hand in the app (Edit > Add paid partnership label).')
+    return make({})
 
 def ig_publish_room():
     """Publishes left in Instagram's own rolling 24 h API limit (content_publishing_limit; feed posts and
@@ -1018,6 +1021,7 @@ def upload(st, host, day, paths):
     return urls
 
 CATEGORIES=['Space','Physics','Biology','Health & Mind','Earth & Climate','Math','AI','Technology','Cybersecurity']
+SPONSOR_CATEGORIES={c.casefold() for c in CATEGORIES if c!=NO_SPONSOR}  # the only stories that may carry a sponsor
 def post_score(m):
     """One number per post from Instagram insights: shares and saves count most because they spread a post."""
     n=lambda k: m.get(k) if isinstance(m.get(k),(int,float)) else 0
@@ -1127,7 +1131,10 @@ def post_stats(st, days=30):
         out['top_posts'].append(item)
     return out
 
-KIT_NEEDS={'profile':'instagram_business_basic','totals':'instagram_business_manage_insights','audience':'instagram_business_manage_insights and 100+ followers'}
+KIT_NEEDS={'profile':'instagram_business_basic','totals':'instagram_business_manage_insights','audience':'instagram_business_manage_insights'}
+def kit_reason(name, e):
+    """Why a media-kit section is missing: the permission to add when Meta says it is one, otherwise Meta's own reason."""
+    return f'the token needs the {KIT_NEEDS.get(name,"insights")} permission' if isinstance(e,IGError) and e.permission else str(e)[:160]
 
 def media_kit(st, send=True):
     """The numbers a sponsor asks for, gathered from Instagram's account insights and our own post
@@ -1139,7 +1146,7 @@ def media_kit(st, send=True):
     def section(name,fn):
         try: kit[name]=fn()
         except Exception as e:
-            kit['unavailable'][name]=str(e)[:160];LOG.info('Media kit: %s unavailable (%s)',name,str(e)[:160])
+            kit['unavailable'][name]=kit_reason(name,e);LOG.info('Media kit: %s unavailable (%s)',name,str(e)[:160])
     section('profile',lambda:{k:v for k,v in ig('GET',env('IG_USER_ID'),{'fields':'username,followers_count,media_count'}).items() if k in ('username','followers_count','media_count')})
     section('totals',account_totals)
     section('posts',lambda:post_stats(st))
@@ -1147,7 +1154,7 @@ def media_kit(st, send=True):
     for b in ('country','age','gender'):
         try: aud[b]=audience(b)
         except Exception as e:
-            kit['unavailable']['audience']=str(e)[:160];LOG.info('Media kit: audience by %s unavailable (%s)',b,str(e)[:160]);break
+            kit['unavailable']['audience']=kit_reason('audience',e);LOG.info('Media kit: audience by %s unavailable (%s)',b,str(e)[:160]);break
     if aud: kit['audience']=aud
     st.set_setting('media_kit',json.dumps(kit,ensure_ascii=False))
     if send: review.notify(media_kit_text(kit))
@@ -1170,7 +1177,7 @@ def media_kit_text(kit):
     names={'country':'Countries','age':'Ages','gender':'Gender'}
     if aud: lines+=['','Audience (share of followers):']+[f"{names[b]}: "+', '.join(f'{k} {v}%' for k,v in aud[b].items()) for b in names if aud.get(b)]
     if kit.get('unavailable'):
-        lines+=['','Not available: '+'; '.join(f"{k} (needs {KIT_NEEDS[k]})" if k in KIT_NEEDS else k for k in kit['unavailable'])]
+        lines+=['','Not available:']+[f"- {k}: {clip(v,150)}" for k,v in kit['unavailable'].items()]
     lines+=['','Sponsors price on reach and on saves + shares, not on follower count alone. Saved as "media_kit" in the store.']
     return '\n'.join(lines)
 
@@ -1641,8 +1648,10 @@ def daily(force_format=None):
                 # Persist the container BEFORE publishing: an interruption is then reconcilable, never re-posted.
                 # A second format is posted by a later run from 'approved' (no review is on, so the draft counts
                 # as approved): it needs the uploaded files and a posting window.
+                # Without review nothing goes to the Telegram channel (as before): 'off' keeps the later run from sending it.
                 st.update_job(day,run_id,status='publishing',container=cid,media_urls=urls if len(fmts)>1 else urls[part],
-                              review_deadline=(state_store.utcnow()+dt.timedelta(hours=24)).isoformat() if len(fmts)>1 else None)
+                              review_deadline=(state_store.utcnow()+dt.timedelta(hours=24)).isoformat() if len(fmts)>1 else None,
+                              **({'telegram_post':'off'} if len(fmts)>1 else {}))
                 mid=publish_container(cid)
                 job={'day':day,'format':fmt,'package':p,'media_urls':urls}
                 p,more=record_post(job,part,mid)

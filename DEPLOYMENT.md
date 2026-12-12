@@ -109,7 +109,9 @@ With the GitHub CLI (it prompts for the value, so it never appears in shell hist
   the carousel of the same story, 2 h 24 min later; or the reel of a late approval, whose carousel then
   goes out with the next morning's run). Every run first publishes what is approved and due, then makes
   today's draft if none exists; a run with nothing to do exits in seconds. No new cron is needed for
-  the second post or the weekly media kit, so the Cloudflare scheduler (`scheduler/`) is unchanged. Also on **Run workflow** (manual dispatch) with `mode`:
+  the second post or the weekly media kit, so the Cloudflare scheduler (`scheduler/`) is unchanged.
+  The two evening runs are 2 h 24 min apart and the gap is 2 h: if the 18:53 run starts more than about
+  20 minutes late, the carousel moves to the next morning's run (lower `POST_GAP_MINUTES` to avoid that). Also on **Run workflow** (manual dispatch) with `mode`:
   - `sources`: lists the channels (including folder channels) and how many recent posts each has. No AI, no database.
   - `check`: validates the configuration, schema, database size and quotas. Generates nothing.
   - `check-media`: also uploads, verifies and deletes a tiny probe file in the media bucket.
@@ -230,12 +232,16 @@ a sign-up link to the Telegram post and to the review message.
 - Telegram post: `🤝 Sponsored by <name>: <line>`, with the name linked to `SPONSOR_URL`;
 - carousel end slide: a small `PRESENTED BY <NAME>` in the footer;
 - Instagram's own "Paid partnership" label is requested on the post (`is_paid_partnership`;
-  `SPONSOR_PAID_LABEL=false` to add it by hand). Instagram's branded-content rules require that label
-  on sponsored posts. If the account may not use it yet, the post still goes out with the caption
-  disclosure and the bot tells you to add the label in the app.
+  `SPONSOR_PAID_LABEL=false` to add it by hand). Instagram's Help Center says branded content must carry
+  that label; read its current branded-content policy yourself before the first sponsored post, because
+  it could not be re-read when this was written. If Instagram doesn't accept the label (refused, or the
+  container fails while it is processed), the post still goes out with the caption disclosure and the bot
+  tells you to add the label in the app. The parameter has not been tried on a live account: watch the
+  first sponsored post.
 The sponsor is added by code after the story is written and fact-checked and is never sent to the AI:
 it cannot influence the topic or the fact-check, and `editorial.md` is unchanged. It is never shown on
-Health & Mind stories, so nothing reads as a medical endorsement. The sponsor is saved in the draft
+Health & Mind stories, so nothing reads as a medical endorsement; this fails closed (a sponsor appears
+only when the story's category is one of the other known categories). The sponsor is saved in the draft
 when it is made, so what you approve is what posts. Disclosure law differs by country (in India, ASCI's
 influencer guidelines; in the US, the FTC's Endorsement Guides): keep the wording honest and visible.
 
@@ -244,8 +250,8 @@ your Telegram review chat: followers, 30-day reach and views (account insights),
 views per reel and per carousel and the saves+shares rate (from the stored post insights), the top
 posts with links, and followers by country, age and gender. The same data is saved as JSON in
 `bk_settings` under `media_kit`. Each section is fetched on its own: without the insights permission,
-or under 100 followers (Meta returns no audience data), that section is listed as "not available" and
-the rest is still sent.
+or under 100 followers (Meta returns no audience data), that section is listed as "not available" with
+the reason (the permission to add, or Meta's own message) and the rest is still sent.
 
 **What this does and doesn't do for income.** These pieces make the account ready to earn (an owned
 audience, an honest sponsor slot, numbers to show a sponsor). They don't create income by themselves:
