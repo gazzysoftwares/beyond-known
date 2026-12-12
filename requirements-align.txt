@@ -1,0 +1,6 @@
+# Optional, only with VOICEOVER=gemini: the aligner that finds the time of every word in audio that comes
+# without word times. faster-whisper (MIT) runs Whisper tiny.en on the CPU (int8); the model files (MIT,
+# about 78 MB) are downloaded on first use, pinned by revision and verified by SHA-256 (voice.py). Without
+# this the captions of a Gemini-narrated reel land a phrase at a time instead of word by word.
+faster-whisper>=1.1,<2
+numpy>=1.26
