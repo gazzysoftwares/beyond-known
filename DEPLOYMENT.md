@@ -70,6 +70,8 @@ Repository → Settings → Secrets and variables → Actions.
 | `TELEGRAM_BOT_TOKEN` | your review bot's token from @BotFather (turns on approval before posting) |
 | `TELEGRAM_WEBHOOK_SECRET` | shared with the Edge Function so only Telegram can call it (already set) |
 | `CLOUDINARY_API_SECRET` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | only for those media backends |
+| `PIXABAY_API_KEY` | optional – free key (https://pixabay.com/api/docs/): stock photos for covers and stock **video** behind reels |
+| `PEXELS_API_KEY` | optional – free key (https://www.pexels.com/api/): a second source of reel footage. Not needed |
 | `TELEGRAM_ADMIN_CHAT_ID` | your Telegram user ID (found by the `telegram-setup` mode); only this account can approve. Kept as a secret so the public logs mask it |
 
 | Variables (plain text) | Example |
@@ -87,6 +89,11 @@ Repository → Settings → Secrets and variables → Actions.
 | `TELEGRAM_CHANNELS` | optional – empty = built-in 16 channels (@scihubAI and the 15 channels of the "Tech" folder). `TELEGRAM_FOLDERS` accepts `t.me/addlist/…` links, but Telegram's public folder page doesn't list its channels, so list @usernames instead |
 | `VIRAL_LIFT`, `PERFORMANCE_DAYS` | optional – `1.5`, `45`: how much better than average a niche must do, over how many days, to be kept going |
 | `CONTENT_FORMAT` | optional – `both` (default: one approved story is posted as a reel and, at a later run, as a carousel), `reel`, `carousel` (that format only) or `alternate` (one format a day). **If this variable is set to `alternate` from before, delete it or set `both`** |
+| `VOICEOVER` | optional – `auto` (default: reels are narrated when a voice engine works), `off`, `kokoro` or `gemini` (that engine only). See "Narrated reels" |
+| `VOICE_NAME`, `VOICE_SPEED` | optional – `af_heart`, `1.15`: the Kokoro narrator and its reading speed. Keep one voice: it is the account's character |
+| `REEL_VIDEO` | optional – `auto` (default: stock footage behind the reel when drafts are reviewed and a footage key is set), `true`, `false` (always the still photo) |
+| `REEL_MAX_SECONDS` | optional – `30`: the longest a narrated reel may be (the script is written for 15-25 s). Raise it only together with a longer script |
+| `IG_AI_LABEL` | optional – `true`: narrated reels are published with Instagram's "AI info" label; `false` = you add it by hand |
 | `POST_GAP_MINUTES` | optional – `120`: minimum time between the reel and the carousel of one story |
 | `IG_STORIES`, `IG_SEED_COMMENT` | optional – `true`, `true`: after each feed post, share it as a Story and post the draft's question as the first comment. Both are best effort and never fail a post; `false` switches one off |
 | `IG_TRIAL_REELS` | optional – `off` (default), `manual` or `auto`: publish reels as trial reels (non-followers first) |
@@ -174,6 +181,48 @@ Supabase project from pausing.
   chosen beat, sample-accurately. The hook is complete on frame 1. The grid is saved in the package
   (`reel_sync`). `mode: refresh-audio` cannot re-cut an existing reel, so it nudges the new track's tempo
   (at most 8%) to the reel's grid; if the tempi are further apart the cuts will not sit on that track's beat.
+- **Narrated reels** (`voice.py`, `design.py`, `music.py`; 15-25 s, at most `REEL_MAX_SECONDS`): the writer
+  adds a `voiceover` to the draft, 40-70 words written for the ear, opening with the hook's claim. It is held
+  to the same evidence rules as every other field, is in the fact-checker's list, is checked for length and
+  clichés, and is sent to the voice engine exactly as it was checked. Order of work: voice, then music
+  (analysed for the reel's real length), then footage, then the render, then the mix.
+  - *Engines* (`VOICEOVER=auto`): **Kokoro-82M** through `kokoro-onnx` on the runner's CPU first (model and
+    code Apache 2.0, no key, no quota; `requirements-voice.txt`, installed by its own workflow step that may
+    fail without stopping the run; the two model files, about 350 MB, are pinned by SHA-256 in `voice.py` and
+    kept in the Actions cache). It reports the length of every phoneme, so word times come from the engine,
+    and the same text always gives the same audio. Then **Gemini TTS** on the free tier of the Gemini API
+    (`GEMINI_API_KEY`; at most `TTS_DAILY_REQUEST_LIMIT`=3 requests a day): it returns audio only, so word
+    times are estimated from syllables and pinned to the pauses in the audio, exact at phrase starts and
+    approximate inside a phrase. Its request format follows Google's documentation but has **not been run
+    against the live API** from here. When every engine fails, or the audio's length is implausible for its
+    word count, the reel is made exactly as before: music only. The day never fails for the voice.
+  - *Picture*: speech starts on frame 1 (leading silence is cut; audio that starts later than 0.3 s is
+    refused) while the hook stands whole on screen. After the opening sentence the script lands word by
+    word as it is spoken, up to four words to a page, in the same slam and marker style, inside the same
+    safe zones. Caption times are in the package (`reel_voice.words`: word, start, end, highlighted). The
+    cuts still land on the music's beat: at the beat nearest each sentence or phrase start, 1.1-3.2 s apart.
+  - *Sound*: the music is held 8 dB down and ducked further under every word by a compressor keyed by the
+    voice (FFmpeg `sidechaincompress`); it swells back in the pauses and on the end card. The sum is brought
+    to -14 LUFS in two passes.
+  - *Disclosure*: Meta asks for a label on realistic-sounding AI audio. A narrated reel is published with
+    `is_ai_generated=true` (the "AI info" label; if Instagram refuses the parameter the reel still posts and
+    you are told to add the label by hand), and the caption credits say "Reel narration: AI-generated voice".
+  - `mode: refresh-audio` on a narrated draft makes the Kokoro voice again (same text, same audio) and mixes
+    it with the new track; a voice that cannot be reproduced exactly (Gemini, or Kokoro not installed)
+    makes it stop without changing anything, because the captions are part of the picture.
+- **Stock footage behind the reel** (`footage.py`, `REEL_VIDEO`): 2-4 clips from the Pixabay Videos API
+  (`https://pixabay.com/api/videos/`, the same `PIXABAY_API_KEY`; Pixabay Content License: free use and
+  edits, no credit required, credited anyway as "Reel footage: … on Pixabay") and, only when
+  `PEXELS_API_KEY` is set, Pexels. Searched with the draft's `video_queries` and `image_queries`; kept when
+  portrait or croppable to 9:16, 3 s or longer (15 s or shorter is preferred), no people, faces, logos,
+  brands, watermarks or on-screen text by their tags; the AI judge then looks at one thumbnail frame per
+  clip (one extra AI request) and fewer than two fitting clips means none. Clips are downloaded (never
+  hotlinked) to a temporary folder outside `output/` (45 MB per clip, 110 MB per reel, https, hosts
+  `pixabay.com`/`pexels.com` and their subdomains only, redirects checked, timeouts), pre-scaled once into
+  one graded, darkened background video cut on the reel's own cuts, and deleted. They are used only inside
+  the edited reel. With no key, no fitting clip or any failure the reel uses the still photo as before; the
+  carousel's cover logic is unchanged. Video is capped at 6 Mbit/s so the file stays well under Telegram's
+  50 MB review limit.
 - **Images**: NASA's public-domain library first for space/physics/Earth stories (NASA-only credits),
   then Openverse (CC0/CC BY). Minimum 1000x900 px so covers stay sharp; the AI judge (Gemini sees
   thumbnails) rejects people, logos, text-heavy or off-topic images. The cover shows the photo vivid with
