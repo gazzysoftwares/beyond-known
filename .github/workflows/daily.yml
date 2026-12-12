@@ -87,6 +87,14 @@ jobs:
       CF_ACCOUNT_ID: ${{ vars.CF_ACCOUNT_ID }}
       IMAGE_SOURCE: ${{ vars.IMAGE_SOURCE }}
       MUSIC: ${{ vars.MUSIC }}
+      # Reel narration and stock footage (see DEPLOYMENT.md, Narrated reels)
+      VOICEOVER: ${{ vars.VOICEOVER }}
+      VOICE_NAME: ${{ vars.VOICE_NAME }}
+      VOICE_SPEED: ${{ vars.VOICE_SPEED }}
+      VOICE_MODEL_DIR: ${{ github.workspace }}/.voice-model
+      REEL_VIDEO: ${{ vars.REEL_VIDEO }}
+      REEL_MAX_SECONDS: ${{ vars.REEL_MAX_SECONDS }}
+      IG_AI_LABEL: ${{ vars.IG_AI_LABEL }}
       CONTENT_MODE: ${{ vars.CONTENT_MODE }}
       # Reach: reel + carousel of one story, Story share, first comment, trial reels (see DEPLOYMENT.md)
       POST_GAP_MINUTES: ${{ vars.POST_GAP_MINUTES }}
@@ -120,6 +128,9 @@ jobs:
             music_library.json
             design.py
             hashtags.py
+            voice.py
+            footage.py
+            requirements-voice.txt
             fonts/
             editorial.md
             requirements.txt
@@ -135,6 +146,23 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check -q -r requirements.txt
           if [ "$MEDIA_BACKEND" = "s3" ]; then python -m pip install -q 'boto3>=1.35,<2'; fi
+
+      # The narrator (Kokoro, CPU). Only the run that makes the draft needs it; a failed install or download
+      # never stops the day: the reel is then made with music only (or by Gemini TTS, if the key allows it).
+      - name: Voice engine
+        if: (env.MODE == 'run' || env.MODE == 'refresh-audio') && vars.VOICEOVER != 'off' && vars.VOICEOVER != 'gemini'
+        timeout-minutes: 4
+        continue-on-error: true
+        run: python -m pip install --disable-pip-version-check -q -r requirements-voice.txt
+
+      # The model files (about 350 MB, pinned by SHA-256 in voice.py) are downloaded once and kept in the Actions cache.
+      - name: Voice model cache
+        if: (env.MODE == 'run' || env.MODE == 'refresh-audio') && vars.VOICEOVER != 'off' && vars.VOICEOVER != 'gemini'
+        continue-on-error: true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .voice-model
+          key: kokoro-v1.0-fp32-beb0d184
 
       - name: Ensure FFmpeg and fonts
         timeout-minutes: 6  # a stuck Ubuntu mirror must never eat the whole run
@@ -170,6 +198,7 @@ jobs:
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
           UNSPLASH_ACCESS_KEY: ${{ secrets.UNSPLASH_ACCESS_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
           # A secret so the public logs mask it (older setups had it as a variable).
           TELEGRAM_ADMIN_CHAT_ID: ${{ secrets.TELEGRAM_ADMIN_CHAT_ID || vars.TELEGRAM_ADMIN_CHAT_ID }}

@@ -325,9 +325,227 @@ class StudioTests(unittest.TestCase):
             q=dict(p,reel_sync={'period':0.7});_,_,s3=main.pick_music(q,Path('.'),True,cut=True);self.assertEqual(s3['tempo'],1.0)  # too far apart: left alone
         with patch.dict('os.environ',{'MUSIC':'false'}):
             track,meta,sync=main.pick_music(p,Path('.'),False);self.assertIsNone(track);self.assertEqual(p['reel_sync']['period'],main.music.DEFAULT_PERIOD)
+    # ---- narration, word captions, stock footage (voice.py, footage.py)
+    VO=('A new strain of malware is rewriting **factory controllers**. It is called TurnTag, and it hit **2,000 controllers** in 6 countries. '
+        'It hides by **faking normal readings**, so operators see healthy values while it changes the settings. Most infected machines run **water plants** and food lines. '
+        'Siemens shipped a fix in March. Scans show most devices **still run** the old firmware.')
+    def tone(self,path,lead,seconds,gaps=()):
+        """A stand-in for a voice: `lead` seconds of silence, then a tone with silent `gaps` [(start, end)]."""
+        import math,struct,wave
+        with wave.open(str(path),'wb') as w:
+            w.setnchannels(1);w.setsampwidth(2);w.setframerate(24000)
+            w.writeframes(b''.join(struct.pack('<h',0 if t<lead or any(a<=t-lead<b for a,b in gaps) else int(9000*math.sin(2*math.pi*220*t))) for t in (i/24000 for i in range(int((lead+seconds)*24000)))))
+    def voiced(self,seconds=20.0):
+        toks=main.voice.tokens(self.VO);step=seconds/len(toks)
+        return dict(self.P,voiceover=self.VO,reel_voice={'seconds':seconds,'words':[[w,round(i*step,3),round(i*step+step*0.8,3),hl] for i,(w,hl) in enumerate(toks)]})
+    def test_voiceover_is_validated_and_covered_by_the_fact_check(self):
+        import inspect
+        ev=[{'url':'https://example.org/a'},{'url':'https://example.net/b'}]
+        base={'topic':'Fixture','category':'Science','brand_fit':100,'caption':'Test','brief':['How it works: A.','The key number: B.','Still unknown: C.'],'slides':[{'heading':'Heading','body':'Text'}]*5,'hashtags':['#Science'],'evidence_ids':[0,1]}
+        self.assertTrue(main.voice.MIN_WORDS<=main.voice.word_count(self.VO)<=main.voice.MAX_WORDS)
+        self.assertEqual(main.validate(dict(base,voiceover=self.VO),ev)['voiceover'],self.VO)
+        self.assertEqual(main.validate(dict(base),ev)['voiceover'],'')  # older drafts and the no-AI card: no narration, the reel is music only
+        for bad in ('Too short to narrate.',' '.join(['word']*90)):
+            with self.assertRaises(ValueError) as e: main.validate(dict(base,voiceover=bad),ev)
+            self.assertIn('voiceover',str(e.exception))  # sent back for a rewrite with the other length problems
+            self.assertEqual(main.validate(dict(base,voiceover=bad),ev,strict=False)['voiceover'],'')  # last rewrite: dropped, never published off-length
+        self.assertEqual(main.validate(dict(base,voiceover=self.VO+' **open'),ev)['voiceover'].count('**'),0)
+        self.assertIn('reel_beats, voiceover',main.FACT_CHECK)
+        src=inspect.getsource(main.editorial)
+        self.assertIn('voiceover (ONE string of 40–70 words',src);self.assertIn('reel_beats, voiceover, slides, brief and caption must be true to the evidence',src);self.assertIn('reel_beats, voiceover, brief',src)
+        self.assertEqual(main.cliches(dict(base,voiceover='This is a groundbreaking result.')),['groundbreaking'])
+        self.assertEqual(main.validate(dict(base,video_queries=['rocket launch',7]),ev)['video_queries'],['rocket launch'])
+    def test_voice_engines_fall_back_in_order_and_can_be_switched_off(self):
+        import sys
+        v=main.voice
+        with patch.dict('os.environ',{'VOICEOVER':'','GEMINI_API_KEY':''}): self.assertEqual(v.engines(),['kokoro'])
+        with patch.dict('os.environ',{'VOICEOVER':'auto','GEMINI_API_KEY':'k'}): self.assertEqual(v.engines(),['kokoro','gemini'])
+        with patch.dict('os.environ',{'VOICEOVER':'gemini','GEMINI_API_KEY':'k'}): self.assertEqual(v.engines(),['gemini'])
+        for off in ('off','false','0','no'):
+            with patch.dict('os.environ',{'VOICEOVER':off,'GEMINI_API_KEY':'k'}): self.assertEqual(v.engines(),[])
+        calls=[]
+        def broken(text,out): calls.append('kokoro');raise ImportError('kokoro_onnx is not installed')
+        def hosted(text,out): calls.append('gemini');self.tone(out,0.6,21.0,[(2.0,2.4),(6.0,6.4),(11.0,11.4),(15.0,15.4),(17.0,17.4)]);return out,None,'Gemini Puck'
+        with tempfile.TemporaryDirectory() as d, patch.dict('os.environ',{'VOICEOVER':'auto','GEMINI_API_KEY':'k'}):
+            with patch.dict(v.ENGINES,{'kokoro':broken,'gemini':hosted}):
+                got=v.synth(self.VO,Path(d));self.assertEqual(calls,['kokoro','gemini'])
+                self.assertEqual((got['engine'],got['timing'],len(got['words'])),('gemini','estimated',v.word_count(self.VO)))
+                self.assertLess(got['onset'],v.ONSET_MAX);self.assertAlmostEqual(got['seconds'],21.1,delta=0.2)  # the 0.6 s of silence before the first word is cut
+                self.assertLess(v.onset(got['path']),0.05);self.assertEqual(v.check(got['words'],got['seconds'],28),[])  # speech starts on frame 1
+                starts=[w[1] for w in got['words']];self.assertEqual(starts,sorted(starts));self.assertEqual(got['words'][0][1],0.0)
+                # each sentence starts where its pause ends (2.4 s into the trimmed audio), not where a syllable count would guess
+                second=next(i for i,w in enumerate(got['words']) if w[0].endswith('.'))+1;self.assertAlmostEqual(got['words'][second][1],2.4,delta=0.03)
+                p=dict(self.P,voiceover=self.VO);said=main.pick_voice(p,Path(d))
+                self.assertTrue(Path(said).exists());self.assertEqual(p['voice']['credit'],v.CREDIT);self.assertTrue(main.design.narration(p))
+                with patch.dict('os.environ',{'VOICEOVER':'off'}):
+                    calls.clear();q=dict(p);self.assertIsNone(main.pick_voice(q,Path(d)));self.assertEqual(calls,[]);self.assertNotIn('reel_voice',q);self.assertNotIn('voice',q)
+                self.assertIsNone(main.pick_voice(dict(self.P),Path(d)))  # no script: nothing to say
+            def slow(text,out): self.tone(out,0.0,60.0);return out,None,'Slow'
+            def late(text,out): raise RuntimeError('HTTP 429')
+            with patch.dict(v.ENGINES,{'kokoro':slow,'gemini':late}):  # an implausible read is refused, then the next engine fails too: music only, never an error
+                self.assertIsNone(v.synth(self.VO,Path(d),limit=27));q=dict(self.P,voiceover=self.VO);self.assertIsNone(main.pick_voice(q,Path(d)))
+                self.assertNotIn('reel_voice',q);self.assertEqual(main.design.plan(q),main.design.plan(self.P))  # the reel is cut exactly as before
+            with patch.dict(sys.modules,{'kokoro_onnx':None}), patch.dict('os.environ',{'VOICEOVER':'kokoro'}): self.assertIsNone(v.synth(self.VO,Path(d)))  # engine not installed
+            def quota(name): raise main.QuotaExceeded('tts')
+            with patch.dict(v.ENGINES,{'gemini':hosted}): self.assertIsNone(v.synth(self.VO,Path(d),order=['gemini'],guard=quota))
+    def test_engine_word_times_map_to_caption_words_with_numbers(self):
+        v=main.voice
+        toks=['TurnTag','hit','2,000','controllers.','Most','run','S7.'];counts=[2,1,2,1,1,1,2]
+        g=[(round(i*0.3,2),round(i*0.3+0.25,2),x) for i,x in enumerate(['t','t','h','t','th','c.','m','r','e','s.'])]
+        self.assertEqual(v.map_groups(toks,counts,g),[(0.0,0.55),(0.6,0.85),(0.9,1.45),(1.5,1.75),(1.8,2.05),(2.1,2.35),(2.4,2.95)])
+        out=v.map_groups(toks,[1,1,2,1,1,1,2],g)  # the first sentence disagrees: it alone is spread by syllables, the second stays exact
+        self.assertEqual(len(out),7);self.assertEqual(out[4:],[(1.8,2.05),(2.1,2.35),(2.4,2.95)]);self.assertEqual(out[0][0],0.0);self.assertAlmostEqual(out[3][1],1.75,places=2)
+        self.assertIsNone(v.map_groups(toks,counts,[]))
+        self.assertEqual(v.tokens('**2,000 controllers** hit.'),[('2,000',True),('controllers',True),('hit.',False)])
+        self.assertGreater(v.syllables('2,000'),v.syllables('two'));self.assertEqual(v.syllables('firmware.'),2)
+        self.assertEqual(v.check([['a',0,1,False]]*5,2.0),['too short'])
+        self.assertTrue(v.check([[str(i),i*0.1,i*0.1,False] for i in range(60)],6.0))  # 600 words a minute is not speech
+    def test_captions_follow_the_voice_and_cuts_follow_the_beat(self):
+        d=main.design;p=dict(self.voiced(),reel_sync={'period':0.4686});v=p['reel_voice'];words=v['words']
+        self.assertIs(d.narration(p),v);pages=d.pages(p)
+        self.assertEqual((pages[0]['text'],pages[0]['start'],pages[0]['hits']),(d.hook_text(p),0.0,[(0.0,0,len(d.tokens(d.hook_text(p))))]))  # the hook is whole on frame 1
+        first=next(i for i,w in enumerate(words) if w[0].endswith('.'))+1;spoken=words[first:];n=0
+        for g in pages[1:]:
+            toks=d.tokens(g['text']);self.assertLessEqual(len(toks),d.PAGE_WORDS+2);covered=0
+            for t,a,b in g['hits']:
+                self.assertEqual(a,covered);covered=b
+                self.assertAlmostEqual(t,max(0,spoken[n+a][1]-d.CAPTION_LEAD),places=3)  # a word lands when it is spoken
+                self.assertLessEqual(abs(round(t*d.FPS)/d.FPS-t),0.5/d.FPS+1e-6)  # ...to within half a frame
+                if b-a>1: self.assertTrue(all(hl for _,hl in toks[a:b]))  # only a highlighted phrase lands as one hit
+            self.assertEqual(covered,len(toks))
+            self.assertEqual([w.lower() for w,_ in toks],[x[0].rstrip('.,;:').lower() for x in spoken[n:n+len(toks)]]);n+=len(toks)
+            self.assertFalse(any(w.endswith(('.',',')) for w,_ in toks))
+        self.assertEqual(n,len(spoken))  # every spoken word is shown once, in order
+        self.assertEqual(len(d.captions(p)),sum(len(g['hits']) for g in pages));self.assertEqual(d.captions(p)[0][0],0.0)
+        plan=d.plan(p);per=d.period(p);beat=0
+        for s in plan:
+            self.assertEqual(s['beat'],beat);self.assertEqual(s['frame'],round(beat*per*d.FPS));beat+=s['beats']  # every cut is on a beat of the track
+        self.assertTrue(all(d.CUT_MIN-per<=s['beats']*per<=d.CUT_MAX+per for s in plan[:-1]));self.assertTrue(plan[-1]['end'])
+        self.assertGreaterEqual(plan[-1]['frame']/d.FPS,v['seconds']);self.assertLess(plan[-1]['frame']/d.FPS,v['seconds']+0.1+per+0.02)  # the end card starts on the first beat after the last word
+        self.assertAlmostEqual(d.reel_seconds(p),sum(s['frames'] for s in plan)/d.FPS,places=3);self.assertTrue(15<=d.reel_seconds(p)<=25)
+        starts={round((g['start']+d.CAPTION_LEAD)/per) for g in pages[1:] if g['sentence']};self.assertGreaterEqual(len(starts&{s['beat'] for s in plan}),3)  # cuts sit at the beats nearest sentence starts
+        # a damaged or over-long timing is ignored: the reel is planned as before
+        for bad in ({'seconds':20,'words':words[:3]},{'seconds':20,'words':[['x',5,4,False]]*10},{'seconds':200,'words':words},'x',{'seconds':20,'words':[w[:2] for w in words]}):
+            self.assertIsNone(d.narration(dict(p,reel_voice=bad)));self.assertEqual(d.plan(dict(self.P,reel_voice=bad)),d.plan(self.P))
+        with patch.dict('os.environ',{'REEL_MAX_SECONDS':'45'}):
+            long=self.voiced(40.0);self.assertTrue(d.narration(long));self.assertLessEqual(d.reel_seconds(long),45)
+        self.assertIsNone(d.narration(self.voiced(40.0)));self.assertEqual(d.max_seconds(),30.0)  # default limit: 30 s
+    def test_narrated_reel_renders_over_stock_clips_with_the_voice_on_top(self):
+        d=main.design
+        with tempfile.TemporaryDirectory() as tmp:
+            t=Path(tmp);toks=main.voice.tokens(self.VO)[:12]
+            p=dict(self.P,reel_voice={'seconds':4.0,'words':[[w,round(i/3,3),round(i/3+0.25,3),hl] for i,(w,hl) in enumerate(toks)]},voice={'ai':True,'credit':main.voice.CREDIT})
+            self.tone(t/'voice.wav',0.0,4.0);clips=[]
+            for i,(src,size) in enumerate((('testsrc2','640x360'),('mandelbrot','360x640'))):
+                c=t/f'clip-{i+1}.mp4';main.subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i',f'{src}=s={size}:r=30','-t','1.5','-pix_fmt','yuv420p',str(c)],check=True)
+                clips.append({'path':c,'seconds':main.footage.probe(c)[0],'credit':f'Creator {i+1} on Pixabay'})
+            frames=list(d.frames(p));self.assertEqual(len(frames),sum(s['frames'] for s in d.plan(p)));self.assertEqual(frames[0].size,(d.W,d.OV_H))
+            self.assertTrue(frames[0].crop((0,d.REEL_TEXT_TOP-d.OV_TOP,d.W,d.OV_H-60)).getbbox())  # frame 1 already shows the hook
+            video=main.render(p,t/'out','reel',None,clips,t)[0]
+            self.assertEqual([c['credit'] for c in p['clips']],['Creator 1 on Pixabay','Creator 2 on Pixabay']);self.assertFalse(list(t.glob('reel-footage*')))
+            main.add_music(p,video,t/'out',False,None,t/'voice.wav')
+            self.assertTrue(main.has_audio(video));self.assertTrue(p['voice']);self.assertAlmostEqual(main.voice.duration(video),d.reel_seconds(p),delta=0.15)
+            self.assertEqual(main.footage.probe(video)[1:],(1080,1920))
+            self.assertIsNone(d.footage(p,[{'path':t/'missing.mp4','seconds':5}],t))  # no usable clip: the caller keeps the still photo
+            with patch.object(main.music,'mix_voice',side_effect=RuntimeError('ffmpeg')):  # the voice cannot be mixed: music only, and no AI-voice claim
+                q=dict(p);v2=main.render(q,t/'out2','reel',None);main.add_music(q,v2[0],t/'out2',False,None,t/'voice.wav')
+                self.assertTrue(main.has_audio(v2[0]));self.assertNotIn('voice',q);self.assertNotIn('clips',q)
+    def test_stock_clips_are_filtered_ranked_and_fall_back_to_the_photo(self):
+        f=main.footage
+        def hit(i,tags,w=1080,h=1920,secs=8,user='Ann',size=9_000_000):
+            return {'id':i,'pageURL':f'https://pixabay.com/videos/id-{i}/','tags':tags,'duration':secs,'user':user,
+                    'videos':{'large':{'url':f'https://cdn.pixabay.com/video/{i}_large.mp4','width':w*2,'height':h*2,'size':size*4,'thumbnail':f'https://cdn.pixabay.com/video/{i}_large.jpg'},
+                              'medium':{'url':f'https://cdn.pixabay.com/video/{i}_medium.mp4','width':w,'height':h,'size':size,'thumbnail':f'https://cdn.pixabay.com/video/{i}_medium.jpg'},
+                              'tiny':{'url':f'https://cdn.pixabay.com/video/{i}_tiny.mp4','width':w//4,'height':h//4,'size':size//9,'thumbnail':''}}}
+        hits=[hit(1,'factory, robot, machine'),hit(2,'factory, worker, man'),hit(3,'factory, logo, intro'),hit(4,'machine, watermark'),hit(5,'factory, machine',secs=2),
+              hit(6,'factory, machine, industry',w=1920,h=1080,user='Bo'),hit(7,'factory, machine',w=640,h=360),hit(8,'ocean, waves',secs=40,user='Cy'),hit(9,'factory, robot',secs=90)]
+        hits[5]['videos']['large']['url']='https://evil.example/6_large.mp4'
+        class R:
+            ok=True
+            def __init__(s,j): s.j=j
+            def raise_for_status(s): pass
+            def json(s): return s.j
+        with patch.dict('os.environ',{'PIXABAY_API_KEY':'k','PEXELS_API_KEY':'','REEL_VIDEO':''}), patch.object(f.requests,'get',return_value=R({'hits':hits})) as get:
+            self.assertTrue(f.enabled(True));self.assertFalse(f.enabled(False))
+            c=f.candidates(['factory machine'],'Factory malware')
+            self.assertEqual(get.call_args.args[0],'https://pixabay.com/api/videos/');self.assertEqual(get.call_args.kwargs['params']['safesearch'],'true')
+            got=[x['url'].rsplit('/',1)[-1] for x in c]
+            self.assertEqual(got[0],'1_medium.mp4')  # portrait, sharp, on topic; the 1080x1920 file, not the 4K one
+            self.assertEqual(set(got),{'1_medium.mp4','6_medium.mp4','8_medium.mp4'})  # people, logos, watermarks, too short, too long, too small: all dropped; the off-site 4K file is never taken
+            self.assertEqual(f.credit(c[0]),'Ann on Pixabay')
+            def dl(url,path,budget=0): Path(path).write_bytes(b'x');return 1000
+            with tempfile.TemporaryDirectory() as d, patch.object(f,'download',side_effect=dl), patch.object(f,'probe',return_value=(8.0,1080,1920)):
+                out=f.choose(['factory machine'],'Factory malware',d,judge=lambda cands:[1,0,1])
+                self.assertEqual(len(out),2);self.assertEqual(out[0]['chosen_by'],'ai');self.assertEqual(out[0]['landing'],'https://pixabay.com/videos/id-6/');self.assertTrue(Path(out[0]['path']).exists())
+                self.assertEqual(f.choose(['factory machine'],'Factory malware',d,judge=lambda cands:[]),[])  # the AI finds nothing fitting: still photo
+                self.assertEqual(f.choose(['factory machine'],'Factory malware',d,judge=lambda cands:[0]),[])  # one clip is not a sequence
+                def boom(cands): raise RuntimeError('ai down')
+                self.assertEqual(len(f.choose(['factory machine'],'Factory malware',d,judge=boom)),2)  # no verdict: clear keyword matches only
+                for old in Path(d).glob('clip-*'): old.unlink()
+                with patch.object(f,'probe',side_effect=ValueError('unusable video')):
+                    self.assertEqual(f.choose(['factory machine'],'Factory malware',d,judge=lambda cands:[0,1]),[]);self.assertFalse(list(Path(d).glob('clip-*')))  # broken downloads are removed
+            with patch.dict('os.environ',{'REEL_VIDEO':'off'}): self.assertFalse(f.enabled(True))
+        with patch.dict('os.environ',{'PIXABAY_API_KEY':'','PEXELS_API_KEY':''}):
+            self.assertFalse(f.enabled(True));self.assertEqual(f.pixabay_videos('x'),[]);self.assertEqual(f.pexels_videos('x'),[]);self.assertEqual(f.choose(['x'],'x','.'),[])
+        for ok in ('https://cdn.pixabay.com/video/a.mp4','https://videos.pexels.com/video-files/1/a.mp4'): self.assertTrue(f.allowed(ok))
+        for bad in ('http://cdn.pixabay.com/a.mp4','https://pixabay.com.evil.example/a.mp4','https://evil.example/pixabay.com/a.mp4','https://user@cdn.pixabay.com/a.mp4','https://cdn.pixabay.com:8443/a.mp4','','file:///etc/passwd'): self.assertFalse(f.allowed(bad),bad)
+        class V:
+            url='https://cdn.pixabay.com/video/a.mp4';history=[];headers={'content-type':'video/mp4','content-length':'100'}
+            def __init__(s,chunks,**k): s.chunks=chunks;s.__dict__.update(k)
+            def __enter__(s): return s
+            def __exit__(s,*a): pass
+            def raise_for_status(s): pass
+            def iter_content(s,n): return iter(s.chunks)
+        mp4=b'\x00\x00\x00\x18ftypmp42'+b'0'*100
+        with tempfile.TemporaryDirectory() as d:
+            out=Path(d)/'c.mp4'
+            with patch.object(f.requests,'get',return_value=V([mp4])) as get:
+                self.assertEqual(f.download(V.url,out),len(mp4));self.assertEqual(get.call_args.kwargs['timeout'],(10,30))
+                with self.assertRaises(ValueError): f.download('https://evil.example/a.mp4',out)
+            for resp in (V([mp4]*3),V([b'<html>not a video</html>']),V([mp4],url='https://evil.example/a.mp4'),V([mp4],headers={'content-type':'text/html'}),V([mp4],headers={'content-type':'video/mp4','content-length':str(10**9)})):
+                with patch.object(f.requests,'get',return_value=resp), self.assertRaises(ValueError): f.download(V.url,out,budget=200)
+    def test_clips_and_ai_voice_are_credited_and_the_reel_gets_the_ai_label(self):
+        p=dict(self.P,caption='Text',headline='Head',clips=[{'credit':'Ann on Pixabay'},{'credit':'Bo on Pexels'},{'credit':'Ann on Pixabay'}],voice={'ai':True,'credit':main.voice.CREDIT})
+        lines=main.credit_lines(p)
+        self.assertIn('Reel footage: Ann on Pixabay, Bo on Pexels, cropped, recoloured, text added',lines);self.assertIn('Reel narration: AI-generated voice',lines)
+        cap=main.caption(p);self.assertIn('Reel narration: AI-generated voice',cap);self.assertLessEqual(len(cap),main.IG_CAPTION_LIMIT)
+        self.assertEqual(main.credit_lines(dict(self.P)),[l for l in lines if not l.startswith('Reel ')])  # no voice, no clips: no such credit
+        self.assertEqual(main.ai_label(p,'reel'),{'is_ai_generated':'true'});self.assertEqual(main.ai_label(p,'carousel'),{});self.assertEqual(main.ai_label(self.P,'reel'),{})
+        with patch.dict('os.environ',{'IG_AI_LABEL':'false'}): self.assertEqual(main.ai_label(p,'reel'),{})
+        sent=[];refuse=[False]
+        def ig(method,path,params):
+            sent.append(params)
+            if params.get('is_ai_generated') and refuse[0]: raise main.IGError('(#100) Invalid parameter')
+            return {'id':'c1','status_code':'FINISHED'}
+        with patch.dict('os.environ',{'IG_USER_ID':'123','IG_ACCESS_TOKEN':'t','IG_API_VERSION':'v27.0'}), patch.object(main,'ig',ig), patch.object(main,'wait_container'), patch.object(main.review,'notify') as note:
+            main.create_container(['https://media.example/r.mp4'],'reel','Cap',None,main.ai_label(p,'reel'))
+            self.assertEqual(sent[-1]['is_ai_generated'],'true');self.assertEqual(sent[-1]['media_type'],'REELS');note.assert_not_called()
+            refuse[0]=True;sent.clear();cid=main.create_container(['https://media.example/r.mp4'],'reel','Cap',{'is_paid_partnership':'true'},main.ai_label(p,'reel'))
+            self.assertEqual(cid,'c1');self.assertEqual(len(sent),2);self.assertNotIn('is_ai_generated',sent[-1]);self.assertEqual(sent[-1]['is_paid_partnership'],'true')  # refused: posted without it, the owner is told
+            self.assertIn('AI info',note.call_args.args[0])
+            sent.clear();main.create_container(['https://media.example/r.mp4'],'reel','Cap');self.assertNotIn('is_ai_generated',sent[-1])
+    def test_voiced_mix_ducks_the_music_under_the_voice(self):
+        import array
+        m=main.music
+        with tempfile.TemporaryDirectory() as tmp:
+            t=Path(tmp);self.tone(t/'voice.wav',0.0,2.0);m.synth(t/'bed.mp3',4.0)
+            main.subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-y','-f','lavfi','-i','color=c=black:s=180x320:r=30','-t','4','-pix_fmt','yuv420p',str(t/'v.mp4')],check=True)
+            m.mix(t/'v.mp4',t/'bed.mp3',4.0,t/'o.mp4',voice=t/'voice.wav')
+            self.assertTrue(main.has_audio(t/'o.mp4'));self.assertAlmostEqual(main.voice.duration(t/'o.mp4'),4.0,delta=0.1)
+            level=lambda af:array.array('f',main.subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-i',str(t/'o.mp4'),'-af',af+',aeval=abs(val(0)):c=same,lowpass=f=15,aresample=100','-ac','1','-f','f32le','-'],capture_output=True,check=True).stdout)
+            all_=level('anull');mean=lambda e,a,b:sum(e[a:b])/(b-a)
+            self.assertGreater(mean(all_,30,180),1.8*mean(all_,250,340))  # the stretch with the voice is clearly louder than the music playing on alone after it
+            self.assertLess(main.voice.onset(t/'o.mp4'),main.voice.ONSET_MAX)  # sound from the first frame
     def test_cloud_checkout_includes_every_module_and_font(self):
         root=Path(main.__file__).parent;listed=(root/'.github/workflows/daily.yml').read_text(encoding='utf-8')
-        for mod in ('main','store','media','review','images','music','credits','design','hashtags'): self.assertIn(f'\n            {mod}.py\n',listed.replace('\r',''),mod)
+        for mod in ('main','store','media','review','images','music','credits','design','hashtags','voice','footage'): self.assertIn(f'\n            {mod}.py\n',listed.replace('\r',''),mod)
         self.assertIn('fonts/',listed);self.assertTrue((root/'fonts/Anton-Regular.ttf').exists() and (root/'fonts/Anton-OFL.txt').exists())
         self.assertEqual(Path(main.design.font(40,'display').path).name,'Anton-Regular.ttf')
+    def test_workflow_passes_the_voice_and_footage_settings(self):
+        root=Path(main.__file__).parent;listed=(root/'.github/workflows/daily.yml').read_text(encoding='utf-8').replace('\r','');example=(root/'.env.example').read_text(encoding='utf-8').replace('\r','')
+        for var in ('VOICEOVER','VOICE_NAME','VOICE_SPEED','REEL_VIDEO','REEL_MAX_SECONDS','IG_AI_LABEL'):
+            self.assertIn(f'{var}: ${{{{ vars.{var} }}}}',listed,var);self.assertIn(f'\n{var}=',example,var)
+        self.assertIn('PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}',listed);self.assertIn('\nPEXELS_API_KEY=',example)
+        self.assertIn('requirements-voice.txt',listed);self.assertIn('VOICE_MODEL_DIR',listed);self.assertRegex(listed,r'uses: actions/cache@[0-9a-f]{40}')
+        self.assertTrue((root/'requirements-voice.txt').exists());self.assertNotIn('kokoro',(root/'requirements.txt').read_text(encoding='utf-8'))  # the voice engine is an extra: a failed install never stops the day
 if __name__=='__main__': unittest.main()

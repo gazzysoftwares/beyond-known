@@ -1,0 +1,4 @@
+# Optional: the reel's narrator (VOICEOVER). Kokoro-82M on the CPU through ONNX Runtime; the model files
+# (Apache 2.0, about 350 MB) are downloaded on first use and verified by SHA-256 (voice.py). Without this
+# the reel is made with music only.
+kokoro-onnx>=0.6,<0.7
