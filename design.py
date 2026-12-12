@@ -487,6 +487,8 @@ def inner_slide(p, s, i, n, photo, path):
     return (panel_slide if i % 2 else bleed_slide)(p, s, i, n, photo, path)
 
 
+FUNNEL_TEXT = 'DAILY BRIEF + EVERY SOURCE ON TELEGRAM · LINK IN BIO'
+
 CTA_LINES = [  # rotated by story so the end slide doesn't feel canned
     'Know someone who needs to see this? **Send it** to them.',
     'Send this to the friend who **loves** this stuff.',
@@ -529,8 +531,15 @@ def cta_slide(p, n, photo, path):
         _icon(d, kind, M + 32, y + 30, c=BG if solid else LIME)
         f, label = fit_line(d, label, w - 2 * M - 150, 'semi', 40, 28)
         d.text((M + 108, y + 52), label, font=f, fill=BG if solid else IVORY, anchor='lm'); y += 124
-    d.text((M, y + 26), 'ONE VERIFIED STORY. EVERY DAY.', font=font(26, 'mono'), fill=SOFT)
+    # The closing line points to the audience we own (the Telegram channel) when the draft has that funnel.
+    funnel = (p.get('funnel') or {}).get('telegram')
+    f, line = fit_line(d, FUNNEL_TEXT if funnel else 'ONE VERIFIED STORY. EVERY DAY.', w - 2 * M, 'mono', 26, 18)
+    d.text((M, y + 26), line, font=f, fill=LIME if funnel else SOFT)
     dots(im, n, n - 1, M, h - FOOT)
+    sponsor = (p.get('sponsor') or {}).get('name')
+    if sponsor:  # small and honest: in the footer, never dressed up as part of the story
+        f, line = fit_line(d, 'PRESENTED BY ' + str(sponsor).upper(), w - 2 * M - 260, 'mono', 24, 16)
+        d.text((w - M, h - FOOT), line, font=f, fill=SOFT, anchor='rm')
     im.save(path, quality=94, subsampling=0)
 
 
@@ -635,7 +644,7 @@ def hits(p):
     return out
 
 
-FOLLOW_H = 96  # room the end card keeps under its tagline for the follow line
+FOLLOW_H = 150  # room the end card keeps under its tagline for the follow line and the Telegram pointer
 
 
 def _block(text, k):
@@ -669,10 +678,14 @@ def _segment(j, n):
     return x0, x0 + seg_w
 
 
-def _follow(im):
-    """End card's second line: the follow prompt, under the tagline."""
-    y = _reel_text(Image.new('RGBA', (W, H_REEL)), None, 1)
-    ImageDraw.Draw(im).text((M, y + 34), 'FOLLOW ' + handle().upper(), font=font(44, 'mono'), fill=LIME + (255,))
+def _follow(im, p=None):
+    """End card's second line: the follow prompt, under the tagline; then, when the draft has the Telegram
+    funnel, one small line pointing to the daily brief and its sources."""
+    y = _reel_text(Image.new('RGBA', (W, H_REEL)), None, 1); d = ImageDraw.Draw(im)
+    d.text((M, y + 34), 'FOLLOW ' + handle().upper(), font=font(44, 'mono'), fill=LIME + (255,))
+    if ((p or {}).get('funnel') or {}).get('telegram'):
+        f, line = fit_line(d, FUNNEL_TEXT, REEL_TEXT_W, 'mono', 28, 20)
+        d.text((M, y + 106), line, font=f, fill=IVORY + (255,))
 
 
 def _reel_layer(p, k, n, text, words=None):
@@ -680,7 +693,7 @@ def _reel_layer(p, k, n, text, words=None):
     (text None = the end card). The reel animates the same drawing part by part."""
     im = _reel_hud(p, k, n)
     if text is None:
-        _reel_text(im, None, 1); _follow(im)
+        _reel_text(im, None, 1); _follow(im, p)
     else: _reel_text(im, text, k, words)
     return im
 
@@ -708,7 +721,7 @@ def _sprites(p):
         box = layer.getbbox()
         if box: out.append((f, k, layer.crop(box), box[0], box[1] - OV_TOP))
     segs = plan(p); end = segs[-1]; per = period(p)
-    layer = Image.new('RGBA', (W, H_REEL), (0, 0, 0, 0)); _follow(layer); box = layer.getbbox()
+    layer = Image.new('RGBA', (W, H_REEL), (0, 0, 0, 0)); _follow(layer, p); box = layer.getbbox()
     late = round((end['beat'] + (1 if end['beats'] > 2 else 0.5)) * per * FPS)  # the follow line answers one beat after the tagline
     out.append((late, len(segs) - 1, layer.crop(box), box[0], box[1] - OV_TOP))
     return out

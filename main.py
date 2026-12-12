@@ -40,6 +40,8 @@ def mask(value):
     """Hide a credential that is not a GitHub secret (e.g. the renewed Instagram token) in the public run log."""
     if value and env('GITHUB_ACTIONS')=='true': print(f'::add-mask::{value}',flush=True)
 def enabled(name): return env(name).lower() in ('1','true','yes')
+OFF=('0','false','no','off','none')
+def on(name): return env(name,'true').lower() not in OFF  # features that are on unless switched off
 def now(): return dt.datetime.now(ZoneInfo(env('TIMEZONE','Asia/Kolkata')))
 _FOLDERS={}
 def folder_slug(link):
@@ -582,9 +584,9 @@ def refresh_audio():
     day=run_day();st=state_store.open_store(ROOT);st.check_schema();RUN['store']=st
     try:
         job=st.get_job(day)
-        if not job or job.get('status')!='draft' or job.get('format')!='reel': raise SystemExit(f'No reel draft waiting for review for {day}')
+        if not job or job.get('status')!='draft' or 'reel' not in job_parts(job): raise SystemExit(f'No reel draft waiting for review for {day}')
         if not review_mode(): raise SystemExit('Telegram review is not configured')
-        urls=job.get('media_urls') or []
+        urls=part_urls(job,'reel')
         if not urls or not str(urls[0]).startswith(env('SUPABASE_URL').rstrip('/')+'/'): raise SystemExit('Draft media is not in our storage')
         folder=OUT/day;folder.mkdir(parents=True,exist_ok=True);video=folder/'reel.mp4'
         with requests.get(urls[0],timeout=60,stream=True) as r:
@@ -595,8 +597,9 @@ def refresh_audio():
         p=job.get('package') or {}
         add_music(p,video,folder,True)
         if not has_audio(video): raise RuntimeError('could not add audio')
-        host=media_host.open_media();old=[o for o in st.active_media(day=day) if o['backend']==host.name]
+        host=media_host.open_media();old=[o for o in st.active_media(day=day) if o['backend']==host.name and o.get('public_url')==urls[0]]  # only the old reel: the slides and photo stay
         new=upload(st,host,day,[video]);token=secrets.token_urlsafe(12)
+        if isinstance(job.get('media_urls'),dict): new=dict(job['media_urls'],reel=new)
         if not st.transition(day,'draft',run_id=job['run_id'],package=p,media_urls=new,review_token=token,
                              review_deadline=review_deadline_from(state_store.utcnow()).isoformat()):
             raise RuntimeError('the draft changed meanwhile (approved or expired); nothing re-sent')
@@ -630,6 +633,43 @@ def credit_lines(p, links=True):
     if (p.get('image') or {}).get('ai'): lines.append('Image: AI-generated illustration')
     return lines
 
+FUNNEL_LINES=['📬 Every source link and the daily brief are on our Telegram. Link in bio.',
+              '🔗 Want the sources? The daily brief with every link is on our Telegram: link in bio.',
+              '📬 Get this as a daily brief, sources linked, on our Telegram. Link in bio.']
+
+def web(url):
+    """An https address safe to print and link, or ''."""
+    url=str(url or '').strip()
+    return url if re.fullmatch(r'https://[^\s<>"\'\\]{4,300}',url) else ''
+
+def monetise(p):
+    """Freeze the money settings into the draft, so what the reviewer approves is what posts even if a
+    variable changes before the post goes out: the funnel to the Telegram channel (the audience we own),
+    the newsletter link and the sponsor. This runs after the writer and the fact-check and nothing here
+    is ever sent to the AI, so a sponsor cannot influence which story is chosen or how it is checked.
+    A sponsor is never shown on a Health & Mind story: no implied medical endorsement."""
+    p.pop('funnel',None);p.pop('sponsor',None);funnel={}
+    try: ch=review.channel()
+    except RuntimeError: ch=''
+    if ch and on('FUNNEL'): funnel['telegram']=ch if ch.startswith('@') else 'private'
+    if web(env('NEWSLETTER_URL')): funnel['newsletter']=web(env('NEWSLETTER_URL'))
+    if funnel: p['funnel']=funnel
+    name=clip(env('SPONSOR_NAME'),40) if env('SPONSOR_NAME') else ''
+    if name and str(p.get('category','')).strip().lower()!='health & mind':
+        p['sponsor']={'name':name,'line':clip(env('SPONSOR_LINE'),160) if env('SPONSOR_LINE') else '','url':web(env('SPONSOR_URL')),'label':on('SPONSOR_PAID_LABEL')}
+    return p
+
+def sponsor_text(p):
+    """The disclosure line: always the word 'Sponsored' and the sponsor's name, in plain sight."""
+    s=p.get('sponsor') or {}
+    if not s.get('name'): return ''
+    return f"Sponsored by {s['name']}"+(f": {s['line']}" if s.get('line') else '')
+
+def funnel_line(p):
+    """One short pointer to the Telegram channel (rotated by story). Instagram captions can't link, hence 'link in bio'."""
+    if not (p.get('funnel') or {}).get('telegram'): return ''
+    return FUNNEL_LINES[sum(map(ord,p.get('topic','')))%len(FUNNEL_LINES)]
+
 SHARE_LINES=['📤 Send this to someone who should know.','📌 Save this, then send it to a curious friend.',
              '📤 Know someone who loves this stuff? Send it to them.','📌 Save it for later. 📤 Share it with a friend who would care.']
 
@@ -647,12 +687,14 @@ def brief_points(p):
     return out
 
 def caption(p, links=True, points=True):
-    """Instagram caption: emoji headline, 2-3 short lines, the explainer points, a send/save line, a
-    question, sources, credits, follow line, hashtags. Never longer than Instagram's 2,200 characters
-    (credit links go first, then the points, then the text)."""
+    """Instagram caption: emoji headline, the sponsor disclosure when there is one (directly under the
+    headline, never buried), 2-3 short lines, the explainer points, a send/save line, a question, the
+    pointer to the Telegram channel, sources, credits, follow line, hashtags. Never longer than
+    Instagram's 2,200 characters (credit links go first, then the points, then the text)."""
     head=f"{p.get('emoji','')} {p.get('headline') or p.get('topic','')}".strip()
+    if sponsor_text(p): head+='\n\n'+sponsor_text(p)
     srcs=source_domains(p)
-    tail='\n\n'+share_line(p)+('\n\n💬 '+p['question'] if p.get('question') else '')+('\n\nSources: '+', '.join(srcs) if srcs else '')
+    tail='\n\n'+share_line(p)+('\n\n💬 '+p['question'] if p.get('question') else '')+('\n\n'+funnel_line(p) if funnel_line(p) else '')+('\n\nSources: '+', '.join(srcs) if srcs else '')
     credits=credit_lines(p,links)
     if credits: tail+='\n'+'\n'.join(credits)
     tail+='\n\n'+f"Follow {env('INSTAGRAM_HANDLE','@the.beyond.known')} for one well-sourced science story every day."
@@ -679,6 +721,11 @@ def channel_caption(p, points=None):
     pts=brief_points(p)[:points] if points is not None else brief_points(p)
     if pts: parts.append('\n'.join(f"▪️ <b>{esc(l)}:</b> {bold(t)}" if l else f"▪️ {bold(t)}" for l,t in pts))
     if links: parts.append('🔗 '+links)
+    s=p.get('sponsor') or {};news=web((p.get('funnel') or {}).get('newsletter'))
+    if s.get('name'):  # labelled, with the link: readers always know which line is paid for
+        who=f'<a href="{html.escape(s["url"])}">{esc(s["name"])}</a>' if web(s.get('url')) else esc(s['name'])
+        parts.append(f"🤝 <b>Sponsored</b> by {who}"+(f": {esc(s['line'])}" if s.get('line') else ''))
+    if news: parts.append(f'📬 <a href="{html.escape(news)}">Get the daily brief by email</a>')
     credits=[esc(c) for c in credit_lines(p,links=False)]
     if credits: parts.append('<i>'+' · '.join(credits)+'</i>')
     handle=review.channel() if review.channel().startswith('@') else ''
@@ -735,6 +782,16 @@ def ig_host(token):
     Meta's Unified login use graph.facebook.com. The publishing endpoints are the same on both."""
     return env('IG_API_HOST') or ('graph.instagram.com' if token.startswith('IG') else 'graph.facebook.com')
 
+class IGError(RuntimeError):
+    """An Instagram API error with Meta's error code, so callers can tell a missing permission from a fault."""
+    def __init__(self, message, code=None, status=None):
+        super().__init__(message);self.code,self.status=code,status
+    @property
+    def permission(self):
+        """True when Meta says the token may not do this (code 10 / 200-299, or HTTP 403)."""
+        c=self.code if isinstance(self.code,int) else -1
+        return c in (3,10) or 200<=c<300 or self.status==403
+
 def ig(method,path,params):
     ver=env('IG_API_VERSION');token=RUN.get('ig_token') or env('IG_ACCESS_TOKEN')
     if not re.fullmatch(r'v\d+\.\d+',ver) or not token: raise RuntimeError('Configure Instagram API version and access token')
@@ -743,12 +800,12 @@ def ig(method,path,params):
         try: err=r.json().get('error') or {}
         except ValueError: err={}
         detail=re.sub(r"[^\w .,:;()'/-]","",str(err.get('message') or ''))[:160]  # Meta's reason, never the token
-        raise RuntimeError(f'Instagram HTTP {r.status_code}'+(f" (code {err.get('code')}: {detail})" if detail else '')+'; inspect Meta app permissions and media settings')
+        raise IGError(f'Instagram HTTP {r.status_code}'+(f" (code {err.get('code')}: {detail})" if detail else '')+'; inspect Meta app permissions and media settings',err.get('code'),r.status_code)
     return r.json()
 
-def wait_container(cid):
+def wait_container(cid, cap=None):
     # One shared run deadline bounds every wait, so a slow Meta queue cannot blow the 20-minute budget.
-    stop=time.monotonic()+min(limit('IG_CONTAINER_WAIT_SECONDS',300),max(0,time_left()))
+    stop=time.monotonic()+min(cap or limit('IG_CONTAINER_WAIT_SECONDS',300),max(0,time_left()))
     while True:
         state=ig('GET',cid,{'fields':'status_code'}).get('status_code')
         if state=='FINISHED': return
@@ -756,33 +813,151 @@ def wait_container(cid):
         if time.monotonic()+6>stop: raise TimeoutError('Instagram media processing timeout')
         time.sleep(6)
 
-def create_container(urls,fmt,cap):
+def trial_reels():
+    """IG_TRIAL_REELS: off (default), manual or auto. A trial reel is shown to non-followers only; it reaches
+    followers when it 'graduates': by hand in the app (manual, MANUAL) or by itself if it performs well
+    (auto, SS_PERFORMANCE). Returns Meta's graduation_strategy, or '' when off."""
+    v=env('IG_TRIAL_REELS','off').lower()
+    if v in OFF: return ''
+    if v not in ('manual','auto'): raise ValueError('IG_TRIAL_REELS must be off, manual or auto')
+    return 'MANUAL' if v=='manual' else 'SS_PERFORMANCE'
+
+def paid_label(p):
+    """Container parameters for Instagram's 'Paid partnership' label, which its branded-content rules require
+    on sponsored posts (SPONSOR_PAID_LABEL=false leaves it to be added by hand in the app)."""
+    s=p.get('sponsor') or {}
+    return {'is_paid_partnership':'true'} if s.get('name') and s.get('label',True) else {}
+
+def create_feed_container(params, partner=None):
+    """One container; with the paid-partnership label when the post is sponsored. An account that may not
+    use the label still posts (the caption carries the disclosure) and the owner is told to add it by hand."""
+    user=env('IG_USER_ID')
+    if partner:
+        try: return ig('POST',user+'/media',{**params,**partner})['id']
+        except RuntimeError as e:
+            LOG.warning('Instagram refused the paid-partnership label (%s); creating the post without it',e)
+            review.notify('⚠️ Instagram refused the "Paid partnership" label on today\'s sponsored post. The caption still says "Sponsored"; add the label by hand in the app (Edit > Add paid partnership label).')
+    return ig('POST',user+'/media',params)['id']
+
+def create_container(urls,fmt,cap,partner=None):
     user=env('IG_USER_ID')
     if not user.isdigit(): raise RuntimeError('Set numeric IG_USER_ID')
     if len(cap)>2200: raise ValueError('Caption exceeds 2200 characters')
+    if not urls: raise RuntimeError(f'No uploaded media for the {fmt}')
     if fmt=='reel':
-        cid=ig('POST',user+'/media',{'media_type':'REELS','video_url':urls[0],'caption':cap,'share_to_feed':'true'})['id']
+        trial=trial_reels()  # a trial reel goes to non-followers only, so it is not also pushed to the feed
+        cid=create_feed_container({'media_type':'REELS','video_url':urls[0],'caption':cap,
+                                   **({'trial_params':json.dumps({'graduation_strategy':trial})} if trial else {'share_to_feed':'true'})},partner)
     else:
         # Create every child first so Meta processes them in parallel, then wait on each.
         children=[ig('POST',user+'/media',{'image_url':url,'is_carousel_item':'true'})['id'] for url in urls]
         for child in children: wait_container(child)
-        cid=ig('POST',user+'/media',{'media_type':'CAROUSEL','children':','.join(children),'caption':cap})['id']
+        cid=create_feed_container({'media_type':'CAROUSEL','children':','.join(children),'caption':cap},partner)
     wait_container(cid);return cid
 
-def ig_publish_allowed():
-    """Instagram's own rolling 24 h API publishing limit (content_publishing_limit)."""
+def ig_publish_room():
+    """Publishes left in Instagram's own rolling 24 h API limit (content_publishing_limit; feed posts and
+    Stories both count as published containers), or None when it can't be read."""
     try:
         data=ig('GET',env('IG_USER_ID')+'/content_publishing_limit',{'fields':'quota_usage,config'}).get('data') or [{}]
         used=data[0].get('quota_usage');total=(data[0].get('config') or {}).get('quota_total')
-        if isinstance(used,int) and isinstance(total,int) and used>=total: return False
+        if isinstance(used,int) and isinstance(total,int): return max(0,total-used)
     except Exception as e: LOG.warning('Could not read content_publishing_limit (%s); relying on IG_DAILY_PUBLISH_LIMIT',e)
-    return True
+    return None
+
+def ig_publish_allowed(): return ig_publish_room()!=0
+
+FORMATS=('reel','carousel')  # publishing order: the reel first (reels reach non-followers), the carousel later (saves and shares from followers)
+
+def job_parts(job):
+    """The Instagram posts one day's job makes, in publishing order: both formats of the one approved story, or just one."""
+    f=job.get('format') or 'carousel'
+    return list(FORMATS) if f=='both' else [f]
+
+def job_posts(job):
+    """What is already live on Instagram for a job: {format: {'media': id, 'at': UTC time, ...}}. It lives in the
+    job's package (jsonb), so two posts a day need no new column; a format listed here is never posted again."""
+    posts=(job.get('package') or {}).get('posts');posts=dict(posts) if isinstance(posts,dict) else {}
+    parts=job_parts(job)
+    if job.get('media') and not posts and len(parts)==1: posts[parts[0]]={'media':str(job['media'])}  # rows written before two-format days
+    return posts
+
+def next_part(job):
+    done=job_posts(job)
+    return next((x for x in job_parts(job) if x not in done),None)
+
+def part_urls(job, part):
+    """The uploaded files of one format: media_urls is {format: [urls]} for a two-format job, a plain list otherwise."""
+    u=job.get('media_urls')
+    return list(u.get(part) or []) if isinstance(u,dict) else list(u or [])
+
+def gap_left(job):
+    """Minutes until this job's next Instagram post may go out. The posts of one story are spaced
+    POST_GAP_MINUTES (120) apart, measured from the stored publish time: a backup or manual run a few
+    minutes after the reel must not post the carousel on top of it."""
+    times=[]
+    for v in job_posts(job).values():
+        try: times.append(dt.datetime.fromisoformat(str(v.get('at'))))
+        except (ValueError,AttributeError): pass
+    if not times: return 0
+    return max(0,limit('POST_GAP_MINUTES',120)-(state_store.utcnow()-max(times)).total_seconds()/60)
+
+def record_post(job, part, mid, note=''):
+    """The job's package with `part` recorded as live, and whether another format is still to be posted."""
+    p=dict(job.get('package') or {});posts=job_posts(job)
+    posts[part]={'media':str(mid or ''),'at':state_store.utcnow().isoformat(),**({'note':note} if note else {})}
+    p['posts']=posts
+    return p,any(x not in posts for x in job_parts(job))
+
+def share_story(st, day, part, urls, pending=0):
+    """Best effort: put the post that just went live into the Stories tray as well (the reel's video, or the
+    carousel's cover), from the same uploaded file. Stories count toward Instagram's publishing limit, so
+    one is only made when that limit still has room for the feed posts this story is waiting on (`pending`),
+    and Stories have their own daily counter: they never use a feed slot. Returns the Story id or ''."""
+    if not on('IG_STORIES') or not urls: return ''
+    try:
+        if part=='reel' and trial_reels(): LOG.info('Story skipped: a trial reel is not shown to followers yet');return ''
+        if time_left()<150: LOG.info('Story skipped: not enough run time left');return ''
+        room=ig_publish_room()
+        if room is not None and room<=pending: LOG.info("Story skipped: Instagram's publishing limit is kept for the feed posts");return ''
+        if not st.consume_quota('ig:'+day,'ig_story',1,limit('IG_DAILY_STORY_LIMIT',2)): LOG.info('Story skipped: IG_DAILY_STORY_LIMIT reached for %s',day);return ''
+        cid=ig('POST',env('IG_USER_ID')+'/media',{'media_type':'STORIES',('video_url' if part=='reel' else 'image_url'):urls[0]})['id']
+        wait_container(cid,120);sid=str(publish_container(cid))
+        LOG.info('Shared the %s of %s as a Story (%s)',part,day,sid);return sid
+    except Exception as e: LOG.warning('Story for the %s of %s skipped (the feed post is not affected): %s',part,day,e);return ''
+
+def seed_comment(mid, question):
+    """Best effort: post the draft's question as the account's own first comment, to start replies. A token
+    without the comments permission is skipped quietly. Returns the comment id or ''."""
+    q=' '.join(str(question or '').split())[:300]
+    if not on('IG_SEED_COMMENT') or not q or not str(mid).isdigit(): return ''
+    try:
+        cid=str(ig('POST',f'{mid}/comments',{'message':q}).get('id') or '')
+        if cid: LOG.info('Posted the question as the first comment on %s',mid)
+        return cid
+    except IGError as e:
+        if e.permission: LOG.info('First comment skipped: the token has no comments permission (instagram_business_manage_comments, or instagram_manage_comments with Facebook login)')
+        else: LOG.warning('First comment on %s skipped: %s',mid,e)
+    except Exception as e: LOG.warning('First comment on %s skipped: %s',mid,e)
+    return ''
+
+def after_publish(st, job, part, mid, pending=0):
+    """Follow-ups to a feed post that has just gone live and been recorded: its Story and its first comment.
+    They run once, in the run that published the post, and never from a retry or a reconcile, so neither can
+    repeat. Each is best effort: a failure is logged and never fails the run or the post."""
+    out={}
+    sid=share_story(st,str(job['day']),part,part_urls(job,part),pending)
+    if sid: out['story']=sid
+    cid=seed_comment(mid,(job.get('package') or {}).get('question'))
+    if cid: out['comment']=cid
+    return out
 
 def reserve_publish(st, day):
-    """Charge the day's publish slot ONCE, before the job moves to 'publishing'. A reconciled
-    retry of the same container reuses that slot instead of charging again."""
+    """Charge one of the day's feed slots (IG_DAILY_PUBLISH_LIMIT, 2: the reel and the carousel) ONCE per
+    post, before the job moves to 'publishing'. A reconciled retry of the same container reuses that
+    slot instead of charging again. Stories are counted separately (share_story)."""
     if not ig_publish_allowed(): raise QuotaExceeded('Instagram content_publishing_limit reached')
-    take_quota(st,'ig_publish',1,limit('IG_DAILY_PUBLISH_LIMIT',1),'ig:'+day)
+    take_quota(st,'ig_publish',1,limit('IG_DAILY_PUBLISH_LIMIT',2),'ig:'+day)
 
 def publish_container(cid): return ig('POST',env('IG_USER_ID')+'/media_publish',{'creation_id':cid})['id']
 
@@ -797,18 +972,32 @@ def reconcile(st):
 def reconcile_job(st, job):
         day,cid=str(job['day']),job.get('container') or ''
         if not cid: LOG.error('%s is publishing without a container id: verify on Instagram, then fix the row manually',day);return
+        # Formats post strictly in order, so the saved container always belongs to the first format not yet live.
+        part=next_part(job) or job_parts(job)[-1]
+        def done(mid,note=''):
+            # A two-format day goes back to 'approved' with the lease cleared, so a later run posts the other format.
+            p,more=record_post(job,part,mid,note)
+            st.transition(day,'publishing',status='approved' if more else 'published',package=p,lease_expires=None,error=note,
+                          **({'media':job.get('media') or mid} if mid else {}),**({'container':''} if more else {}))
         state=ig('GET',cid,{'fields':'status_code'}).get('status_code')
         if state=='PUBLISHED':
-            st.transition(day,'publishing',status='published',lease_expires=None,error='reconciled: container already published')
-            LOG.info('Reconciled %s as published',day)
+            done('','reconciled: container already published')
+            LOG.info('Reconciled %s: its %s is published',day,part)
         elif state=='FINISHED':
             if not ig_publish_allowed(): LOG.warning('Reconcile %s deferred: Instagram publishing limit reached',day);return
             mid=publish_container(cid)  # slot was reserved by the interrupted attempt
-            st.transition(day,'publishing',status='published',media=mid,lease_expires=None)
-            LOG.info('Reconciled %s: published pending container %s',day,mid)
+            done(mid)
+            LOG.info('Reconciled %s: published the pending %s container as %s',day,part,mid)
         elif state in ('ERROR','EXPIRED'):
-            st.transition(day,'publishing',status='failed',error='container '+state+'; nothing was published')
-            LOG.warning('Reconciled %s: container %s, marked failed',day,state)
+            if job_posts(job):
+                # Another format of this story is already live: the day must never become 'failed' (a failed day
+                # can be claimed again and would get a second story). It is finished with what was posted.
+                st.transition(day,'publishing',status='published',lease_expires=None,error=f'{part} container {state}: not posted; the day is finished with what is live')
+                LOG.warning('Reconciled %s: %s container %s; finished with what is already live',day,part,state)
+                review.notify(f'⚠️ The {part} for {day} was not posted (Instagram container {state}). The rest of that story is live.')
+            else:
+                st.transition(day,'publishing',status='failed',error='container '+state+'; nothing was published')
+                LOG.warning('Reconciled %s: container %s, marked failed',day,state)
         else: LOG.info('Reconcile %s: container still %s',day,state)
 
 def cleanup_media(st, host, day=None, older_than=None, keep_days=()):
@@ -839,7 +1028,13 @@ def performance(st):
     (niche average / account average). A niche with lift >= VIRAL_LIFT is treated as going viral."""
     try: posts=st.post_performance((now().date()-dt.timedelta(days=limit('PERFORMANCE_DAYS',45))).isoformat())
     except Exception as e: LOG.warning('Performance data unavailable (%s)',e); return None
-    posts=[dict(p,score=post_score(p.get('metrics') or {})) for p in posts]
+    stories={}
+    for p in (dict(p,score=post_score(p.get('metrics') or {})) for p in posts):
+        # One story can be two posts (reel + carousel). It counts once, by its better post, so a single
+        # story can't look like a trend and old one-post days stay comparable.
+        k=str(p.get('day'))
+        if k not in stories or p['score']>stories[k]['score']: stories[k]=p
+    posts=list(stories.values())
     if len(posts)<3: return None  # too little data to call anything a trend
     avg=sum(p['score'] for p in posts)/len(posts) or 1
     by={}
@@ -870,18 +1065,142 @@ def collect_analytics(st):
     if days<=0 or not ig_configured(): return
     since=(now().date()-dt.timedelta(days=days)).isoformat()
     for job in st.published_since(since):
-        mid=job.get('media') or ''
-        if not mid.isdigit(): continue
-        try:
-            metrics=insights(mid)
-            if not metrics: metrics=ig('GET',mid,{'fields':'like_count,comments_count'})
-            st.upsert_analytics(mid,str(job['day']),metrics)
-        except Exception as e: LOG.warning('Analytics for %s unavailable (%s)',mid,e)
+        for part,post in job_posts(job).items():  # every live post of the day: the reel and the carousel
+            mid=str((post or {}).get('media') or '')
+            if not mid.isdigit(): continue
+            try:
+                metrics=insights(mid)
+                if not metrics: metrics=ig('GET',mid,{'fields':'like_count,comments_count'})
+                st.upsert_analytics(mid,str(job['day']),{**metrics,'format':part})  # the format travels with the numbers
+            except Exception as e: LOG.warning('Analytics for %s unavailable (%s)',mid,e)
+
+def post_format(row):
+    """reel or carousel for one analytics row (saved with the metrics; older rows fall back to the job's format)."""
+    f=(row.get('metrics') or {}).get('format') or row.get('format') or ''
+    return f if f in FORMATS else 'post'
+
+def account_totals(days=30):
+    """Account-level reach and views over the last `days` days (accounts reached and plays/impressions).
+    One request; each metric alone if Meta rejects the pair."""
+    until=int(time.time());base={'period':'day','metric_type':'total_value','since':until-days*86400,'until':until}
+    read=lambda resp:{m['name']:(m.get('total_value') or {}).get('value') for m in resp.get('data',[]) if isinstance((m.get('total_value') or {}).get('value'),(int,float))}
+    path=env('IG_USER_ID')+'/insights'
+    try: out=read(ig('GET',path,{**base,'metric':'reach,views'}))
+    except RuntimeError:
+        out={};last=None
+        for name in ('reach','views'):
+            try: out.update(read(ig('GET',path,{**base,'metric':name})))
+            except RuntimeError as e: last=e
+        if not out and last: raise last
+    if not out: raise RuntimeError('no account insights returned')
+    return out
+
+def audience(breakdown):
+    """Followers by country, age or gender as {group: % of followers}, largest first (top 6). Meta returns
+    nothing for accounts under 100 followers."""
+    params={'metric':'follower_demographics','period':'lifetime','metric_type':'total_value','breakdown':breakdown}
+    path=env('IG_USER_ID')+'/insights'
+    try: r=ig('GET',path,{**params,'timeframe':'this_month'})
+    except IGError as e:
+        if e.permission: raise
+        r=ig('GET',path,params)  # API versions differ on whether follower demographics take a timeframe
+    rows=((((r.get('data') or [{}])[0].get('total_value') or {}).get('breakdowns') or [{}])[0].get('results') or [])
+    counts={str((x.get('dimension_values') or ['?'])[-1]):x['value'] for x in rows if isinstance(x.get('value'),(int,float))}
+    total=sum(counts.values())
+    if not total: raise RuntimeError('no audience data (Meta needs 100+ followers)')
+    return {k:round(100*v/total,1) for k,v in sorted(counts.items(),key=lambda kv:-kv[1])[:6]}
+
+def post_stats(st, days=30):
+    """What our own posts did, from the insights saved in the store: average reach per reel and per carousel,
+    the saves+shares rate (the signal sponsors and the algorithm both read) and the top posts."""
+    rows=st.post_performance((now().date()-dt.timedelta(days=days)).isoformat())
+    n=lambda m,k: m.get(k) if isinstance(m.get(k),(int,float)) and not isinstance(m.get(k),bool) else 0
+    by={}
+    for r in rows: by.setdefault(post_format(r),[]).append(r.get('metrics') or {})
+    reach=sum(n(r.get('metrics') or {},'reach') for r in rows);kept=sum(n(r.get('metrics') or {},'saved')+n(r.get('metrics') or {},'shares') for r in rows)
+    out={'posts':len(rows),'by_format':{f:{'posts':len(v),'avg_reach':round(sum(n(m,'reach') for m in v)/len(v)),'avg_views':round(sum(n(m,'views') for m in v)/len(v))} for f,v in sorted(by.items())},
+         'saves_shares_rate_pct':round(100*kept/reach,2) if reach else None,'top_posts':[]}
+    for r in sorted(rows,key=lambda r:-post_score(r.get('metrics') or {}))[:3]:
+        m=r.get('metrics') or {};item={'topic':r.get('topic',''),'format':post_format(r),'day':str(r.get('day')),'reach':n(m,'reach'),'saves':n(m,'saved'),'shares':n(m,'shares')}
+        try: item['url']=str(ig('GET',str(r.get('media_id')),{'fields':'permalink'}).get('permalink') or '') if str(r.get('media_id') or '').isdigit() else ''
+        except Exception: item['url']=''
+        out['top_posts'].append(item)
+    return out
+
+KIT_NEEDS={'profile':'instagram_business_basic','totals':'instagram_business_manage_insights','audience':'instagram_business_manage_insights and 100+ followers'}
+
+def media_kit(st, send=True):
+    """The numbers a sponsor asks for, gathered from Instagram's account insights and our own post
+    analytics: followers, 30-day reach and views, average reach per reel and per carousel, the
+    saves+shares rate, top posts and the audience by country, age and gender. Every section is fetched
+    on its own, so a missing permission or a small account only leaves that section out. The kit is
+    saved in the store (setting 'media_kit') and a summary goes to the owner on Telegram."""
+    kit={'generated_at':state_store.utcnow().isoformat(),'account':env('INSTAGRAM_HANDLE','@the.beyond.known'),'window_days':30,'unavailable':{}}
+    def section(name,fn):
+        try: kit[name]=fn()
+        except Exception as e:
+            kit['unavailable'][name]=str(e)[:160];LOG.info('Media kit: %s unavailable (%s)',name,str(e)[:160])
+    section('profile',lambda:{k:v for k,v in ig('GET',env('IG_USER_ID'),{'fields':'username,followers_count,media_count'}).items() if k in ('username','followers_count','media_count')})
+    section('totals',account_totals)
+    section('posts',lambda:post_stats(st))
+    aud={}
+    for b in ('country','age','gender'):
+        try: aud[b]=audience(b)
+        except Exception as e:
+            kit['unavailable']['audience']=str(e)[:160];LOG.info('Media kit: audience by %s unavailable (%s)',b,str(e)[:160]);break
+    if aud: kit['audience']=aud
+    st.set_setting('media_kit',json.dumps(kit,ensure_ascii=False))
+    if send: review.notify(media_kit_text(kit))
+    LOG.info('Media kit saved (%s)',', '.join(k for k in ('profile','totals','posts','audience') if k in kit) or 'no section available')
+    return kit
+
+def media_kit_text(kit):
+    """The media kit as a short Telegram message (plain text, safe to forward to a sponsor)."""
+    num=lambda v:f'{v:,}' if isinstance(v,(int,float)) and not isinstance(v,bool) else 'n/a'
+    pr,tot,ps,aud=kit.get('profile') or {},kit.get('totals') or {},kit.get('posts') or {},kit.get('audience') or {}
+    lines=[f"📊 Beyond Known media kit · {kit.get('generated_at','')[:10]}",f"{kit.get('account','')} · last {kit.get('window_days',30)} days",'']
+    if pr: lines.append(f"Followers: {num(pr.get('followers_count'))} · posts: {num(pr.get('media_count'))}")
+    if tot: lines.append(f"Reach: {num(tot.get('reach'))} accounts · views: {num(tot.get('views'))}")
+    for f,v in (ps.get('by_format') or {}).items():
+        lines.append(f"Average {f}: reach {num(v.get('avg_reach'))}, views {num(v.get('avg_views'))} ({v.get('posts')} posts)")
+    if ps.get('saves_shares_rate_pct') is not None: lines.append(f"Saves + shares: {ps['saves_shares_rate_pct']}% of reach")
+    if ps.get('top_posts'):
+        lines+=['','Top posts:']+[f"{i}. {clip(t.get('topic',''),70)} ({t.get('format')}): reach {num(t.get('reach'))}, saves {num(t.get('saves'))}, shares {num(t.get('shares'))}"+(f"\n   {t['url']}" if t.get('url') else '') for i,t in enumerate(ps['top_posts'],1)]
+    elif 'posts' in kit: lines.append('No post insights saved yet for this period.')
+    names={'country':'Countries','age':'Ages','gender':'Gender'}
+    if aud: lines+=['','Audience (share of followers):']+[f"{names[b]}: "+', '.join(f'{k} {v}%' for k,v in aud[b].items()) for b in names if aud.get(b)]
+    if kit.get('unavailable'):
+        lines+=['','Not available: '+'; '.join(f"{k} (needs {KIT_NEEDS[k]})" if k in KIT_NEEDS else k for k in kit['unavailable'])]
+    lines+=['','Sponsors price on reach and on saves + shares, not on follower count alone. Saved as "media_kit" in the store.']
+    return '\n'.join(lines)
+
+def weekly_media_kit(st):
+    """Refresh the media kit every MEDIA_KIT_DAYS (7; 0 = off), on whichever daytime run comes first. Never fails a run."""
+    days=limit('MEDIA_KIT_DAYS',7)
+    if days<=0 or not ig_configured() or quiet_hours(): return
+    try:
+        last=json.loads((st.get_setting('media_kit') or {}).get('value') or '{}').get('generated_at')
+        if last and not is_past((dt.datetime.fromisoformat(last)+dt.timedelta(days=days)).isoformat()): return
+        media_kit(st)
+    except Exception as e: LOG.warning('Media kit skipped: %s',e)
+
+def media_kit_now():
+    """`main.py media-kit`: build the kit now, send it to Telegram and save it. Prints which sections it
+    has, never the numbers (the run log of a public repository is public)."""
+    st=state_store.open_store(ROOT);st.check_schema()
+    try:
+        if not ig_configured(): raise SystemExit('Set IG_USER_ID, IG_ACCESS_TOKEN and IG_API_VERSION')
+        sync_ig_token(st);kit=media_kit(st)
+        print(json.dumps({'media_kit':'saved','sections':[k for k in ('profile','totals','posts','audience') if k in kit],'unavailable':sorted(kit['unavailable']),
+                          'sent_to_telegram':review.configured()},indent=2))
+    finally: RUN['ig_token']=None;st.close()
 
 def resolve_format(force_format=None):
-    fmt=force_format or env('CONTENT_FORMAT','alternate')
+    """both (default): the day's one approved story is posted as a reel and, later, as a carousel.
+    reel / carousel: that format only. alternate: one format a day, by the calendar."""
+    fmt=(force_format or env('CONTENT_FORMAT','both')).lower()
     fmt=('carousel' if now().date().toordinal()%2==0 else 'reel') if fmt=='alternate' else fmt
-    if fmt not in ('carousel','reel'): raise ValueError('Invalid CONTENT_FORMAT')
+    if fmt not in ('carousel','reel','both'): raise ValueError('Invalid CONTENT_FORMAT (both, reel, carousel or alternate)')
     return fmt
 
 def preflight(fmt, need_ai=True):
@@ -894,6 +1213,8 @@ def preflight(fmt, need_ai=True):
         except RuntimeError: problems.append(f'No usable {role} font'); break
     try: review.channel()
     except RuntimeError as e: problems.append(str(e))
+    try: trial_reels()
+    except ValueError as e: problems.append(str(e))
     if enabled('AUTO_PUBLISH'):
         if not env('IG_USER_ID').isdigit() or not env('IG_ACCESS_TOKEN') or not re.fullmatch(r'v\d+\.\d+',env('IG_API_VERSION')): problems.append('AUTO_PUBLISH needs IG_USER_ID, IG_ACCESS_TOKEN and IG_API_VERSION')
         if media_host.backend_name()=='none': problems.append('AUTO_PUBLISH needs a media backend (Supabase Storage, Cloudinary or S3)')
@@ -1038,22 +1359,32 @@ def expire_reviews(st, host):
     """Drafts nobody approved, and approvals never posted, expire after REVIEW_HOURS: stale news never posts."""
     for status in ('draft','approved'):
         for job in st.jobs_with_status(status):
-            if is_past(job.get('review_deadline')) and st.transition(str(job['day']),status,status='expired',error='review window passed'):
-                LOG.info('Draft for %s expired (%s)',job['day'],status)
+            # Something of this story is already live (one format, or the channel post): the day is finished as
+            # published, not expired, so its insights are still collected and its topic is not written again.
+            live=status=='approved' and (bool(job_posts(job)) or str(job.get('telegram_post') or '').isdigit())
+            if is_past(job.get('review_deadline')) and st.transition(str(job['day']),status,status='published' if live else 'expired',lease_expires=None,
+                                                                    error='posting window passed'+('; finished with what is live' if live else '')):
+                LOG.info('Draft for %s %s (%s)',job['day'],'finished with what was posted' if live else 'expired',status)
                 review.review_status((job.get('package') or {}).get('review_msg'),
-                                     '⌛ EXPIRED: not approved in time, nothing was posted.' if status=='draft' else '⌛ EXPIRED: approved, but posting did not finish in time. Nothing more will be posted.')
+                                     '⌛ EXPIRED: not approved in time, nothing was posted.' if status=='draft' else
+                                     '⌛ Posting window closed: what was already posted stays live, nothing more will be posted.' if live else
+                                     '⌛ EXPIRED: approved, but posting did not finish in time. Nothing more will be posted.')
                 if host:
                     try: cleanup_media(st,host,day=str(job['day']))
                     except Exception as e: LOG.warning('Media cleanup deferred: %s',e)
 
-def post_links(channel_msg, ig_media):
-    """Link buttons for the review message: the channel post and the Instagram post (best effort, never raises)."""
+def post_links(channel_msg, posts=None):
+    """Link buttons for the review message: the channel post and every live Instagram post, given as
+    {format: {'media': id}} (best effort, never raises)."""
     links=[]
     if str(channel_msg or '').isdigit(): links.append(('Open in channel',review.channel_link(channel_msg)))
-    if ig_media:
-        try: url=str(ig('GET',str(ig_media),{'fields':'permalink'}).get('permalink') or '')
-        except Exception as e: LOG.warning('Instagram permalink unavailable: %s',e);url=''
-        links.append(('Open on Instagram',url or f"https://www.instagram.com/{env('INSTAGRAM_HANDLE','@the.beyond.known').lstrip('@')}/"))
+    posts={k:v for k,v in (posts or {}).items() if isinstance(v,dict)}
+    for part,post in posts.items():
+        url=''
+        if str(post.get('media') or '').isdigit():
+            try: url=str(ig('GET',str(post['media']),{'fields':'permalink'}).get('permalink') or '')
+            except Exception as e: LOG.warning('Instagram permalink unavailable: %s',e)
+        links.append(('Open on Instagram' if len(posts)==1 else f'Open the {part}',url or f"https://www.instagram.com/{env('INSTAGRAM_HANDLE','@the.beyond.known').lstrip('@')}/"))
     return links
 
 UNSURE=('sending','unconfirmed')  # channel post states that need checking before anything is re-sent
@@ -1100,38 +1431,44 @@ def quiet_hours(t=None):
 
 def publish_approved(st, host, run_id, today):
     """Post drafts the reviewer approved, using the exact files they saw, to every destination that is
-    switched on: the Telegram channel (TELEGRAM_POST_CHAT_ID) and Instagram (AUTO_PUBLISH). Each
-    destination is recorded as soon as it succeeds, so a retry never posts twice. Returns True if a
-    draft finished posting. During quiet hours approved drafts wait for the next daytime run."""
+    switched on: the Telegram channel (TELEGRAM_POST_CHAT_ID) and Instagram (AUTO_PUBLISH). A two-format
+    day posts its reel at the first allowed run and its carousel at a later one, at least
+    POST_GAP_MINUTES after; the job stays 'approved' in between. Everything is recorded as soon as it
+    succeeds (the channel message id, each format's media id), so a retry never posts twice. Returns True
+    if something went out on Instagram or a draft finished. During quiet hours approved drafts wait for
+    the next daytime run."""
     ig_on=bool(host) and enabled('AUTO_PUBLISH') and ig_configured()
     tg_on=bool(review.channel()) and review.configured()
-    quiet=quiet_hours()
+    quiet=quiet_hours();posted=False
     for job in st.jobs_with_status('approved'):
         if quiet:
             LOG.info('Approved draft %s waits: quiet hours (%s, %s); it posts at the next daytime run',
                      job['day'],env('QUIET_HOURS','23-8'),now().strftime('%H:%M %Z'));continue
         day=str(job['day'])
         tp=job.get('telegram_post') or ''
-        ig_done=bool(job.get('media'))  # Instagram media id saved: already posted there
+        parts=job_parts(job);part=next_part(job)
+        ig_done=part is None                       # every format of the story is live on Instagram
         tg_due=tg_on and not tp                    # never sent
         tg_check=tg_on and tp.startswith(UNSURE)   # sent, but not confirmed
-        if not (tg_due or tg_check) and not (ig_on and not ig_done):
+        stuck=ig_done and bool(job_posts(job))     # everything is out; only the final 'published' write is missing
+        if not (tg_due or tg_check) and not (ig_on and not ig_done) and not stuck:
             LOG.info('Draft for %s is approved; no destination is switched on (Telegram channel / Instagram), so it is not posted',day);continue
-        # The Instagram slot belongs to the draft's own day, so a late approval never takes the next day's
-        # slot. A saved container means an interrupted attempt already charged this slot.
-        ig_room=ig_on and not ig_done and (bool(job.get('container')) or st.quota_used('ig:'+day,'ig_publish')<limit('IG_DAILY_PUBLISH_LIMIT',1))
-        if not (tg_due or tg_check) and not ig_room:
-            LOG.info('Approved draft %s waits: its Instagram publish slot is used',day);continue
+        # The Instagram slots belong to the draft's own day, so a late approval never takes the next day's
+        # slots. A saved container means an interrupted attempt already charged this format's slot.
+        wait=gap_left(job) if ig_on and not ig_done else 0
+        ig_room=ig_on and not ig_done and not wait and (bool(job.get('container')) or st.quota_used('ig:'+day,'ig_publish')<limit('IG_DAILY_PUBLISH_LIMIT',2))
+        if not (tg_due or tg_check) and ig_on and not ig_done and not ig_room:
+            LOG.info('Approved draft %s waits: %s',day,f'its {part} goes out in about {math.ceil(wait)} min (the posts of one story are spaced out)' if wait else 'its Instagram publish slot is used');continue
         if not st.begin_publish(day,run_id,limit('LEASE_MINUTES',30)*60): continue  # another run owns it, or it just expired
         p=job.get('package') or {}
         try:
-            urls=job.get('media_urls') or []
+            urls=part_urls(job,parts[0])
             if not urls: raise RuntimeError('approved draft has no uploaded media')
-            cap=caption(p);fmt=job.get('format') or 'carousel'
+            cap=caption(p)
             if tg_check: tg_due=resolve_channel_post(st,day,run_id,tp,channel_text(p))
             if tg_due:
                 st.update_job(day,run_id,telegram_post=channel_marker('sending'))  # marked first: a crash mid-send is checked, not blindly repeated
-                try: msg=review.post_to_channel(urls,channel_caption(p),fmt,p.get('photo_url'))
+                try: msg=review.post_to_channel(urls,channel_caption(p),parts[0],p.get('photo_url'))
                 except review.TelegramUnconfirmed:
                     st.update_job(day,run_id,telegram_post=channel_marker('unconfirmed'));msg=None
                     LOG.warning('Telegram did not confirm the channel post for %s; the next run checks the channel before re-sending',day)
@@ -1142,39 +1479,52 @@ def publish_approved(st, host, run_id, today):
                     LOG.info('Posted approved draft %s to the Telegram channel (message %s)',day,msg)
                     pin_post(st,msg)
                     # The review message itself shows progress and links: no extra messages.
-                    left='' if not (ig_on and not ig_done) else '\n⏳ Instagram: next, in a moment' if ig_room else '\n⏳ Instagram: at the next scheduled run (its daily slot is used)'
-                    review.review_status(p.get('review_msg'),f"✅ APPROVED\n📣 Telegram channel: posted at {now().strftime('%H:%M %Z')}{left}",post_links(msg,None))
+                    left='' if not (ig_on and not ig_done) else '\n⏳ Instagram: next, in a moment' if ig_room else '\n⏳ Instagram: at a later run'+(' (its daily slot is used)' if not wait else '')
+                    review.review_status(p.get('review_msg'),f"✅ APPROVED\n📣 Telegram channel: posted at {now().strftime('%H:%M %Z')}{left}",post_links(msg))
             if ig_on and not ig_done and not ig_room:
                 st.update_job(day,run_id,lease_expires=None)  # Instagram later, within the review window
-                LOG.info('Instagram post for %s waits: its publish slot is used',day);return False
+                LOG.info('Instagram %s for %s waits: %s',part,day,'the gap between the posts of one story' if wait else 'its publish slot is used');continue
             if ig_on and not ig_done:
                 reserved=bool(job.get('container'))  # an interrupted attempt already charged the slot
-                cid=create_container(urls,fmt,cap)
+                cid=create_container(part_urls(job,part),part,cap,paid_label(p))
                 check_deadline('publishing')
                 st.update_job(day,run_id,container=cid)  # saved before the slot is charged: a crash can't lose the slot
                 if not reserved: reserve_publish(st,day)
                 st.update_job(day,run_id,status='publishing')  # before publishing: reconcilable, never re-posted
                 mid=publish_container(cid)
-                st.update_job(day,run_id,status='approved',media=mid)  # Instagram done; finished below once every destination is
-                LOG.info('Published approved draft %s to Instagram as %s',day,mid)
+                # This format is done; the job is finished below once every format and destination is. The
+                # container is cleared when another format follows, so that one charges its own slot.
+                p,more=record_post(job,part,mid)
+                st.update_job(day,run_id,status='approved',media=job.get('media') or mid,package=p,**({'container':''} if more else {}))
+                posted=True;LOG.info('Published the %s of approved draft %s to Instagram as %s',part,day,mid)
+                extra=after_publish(st,dict(job,package=p),part,mid,pending=1 if more else 0)
+                if extra:
+                    p['posts'][part].update(extra)
+                    try: st.update_job(day,run_id,package=p)
+                    except Exception as e: LOG.warning('Could not record the Story/comment of %s: %s',day,e)
             current=st.get_job(day) or {}
             if tg_on and str(current.get('telegram_post') or '').startswith(UNSURE):
                 st.update_job(day,run_id,lease_expires=None)  # channel post still being confirmed: finish on a later run
-                LOG.info('Draft %s waits for its channel post to be confirmed',day);return False
+                LOG.info('Draft %s waits for its channel post to be confirmed',day);continue
+            live_posts=job_posts(current);later=next_part(current) if ig_on else None
+            stamp=now().strftime('%H:%M %Z');links=post_links(current.get('telegram_post') if tg_on else None,live_posts if ig_on else None)
+            if later:
+                st.update_job(day,run_id,lease_expires=None)  # stays approved: a later run posts the other format
+                review.review_status(p.get('review_msg'),f"✅ APPROVED\n🎬 Instagram {' and '.join(live_posts)}: posted at {stamp}\n⏳ Instagram {later}: at a later run, at least {limit('POST_GAP_MINUTES',120)} min after",links)
+                LOG.info('Draft %s: the %s follows at a later run',day,later);continue
             st.update_job(day,run_id,status='published',lease_expires=None)
-            done=[n for n,ok in (('Instagram',ig_on),('Telegram channel',tg_on)) if ok]
-            review.review_status(p.get('review_msg'),f"✅ APPROVED\n📣 POSTED at {now().strftime('%H:%M %Z')} to {' and '.join(done) or 'nowhere (no destination is on)'}.",
-                                 post_links(current.get('telegram_post') if tg_on else None,current.get('media') if ig_on else None))
+            done=[n for n,ok in (('Instagram'+(f" ({' and '.join(live_posts)})" if len(live_posts)>1 else ''),ig_on),('Telegram channel',tg_on)) if ok]
+            review.review_status(p.get('review_msg'),f"✅ APPROVED\n📣 POSTED at {stamp} to {' and '.join(done) or 'nowhere (no destination is on)'}.",links)
             try: cleanup_media(st,host,day=day)
             except Exception as e: LOG.warning('Media cleanup deferred to next run: %s',e)
-            return True
+            posted=True
         except Exception as e:
             # Before Instagram's 'publishing' step nothing ambiguous happened: stay approved so a later run
             # retries only what is still missing (until the review window ends).
             try: st.update_job(day,run_id,error=f'{type(e).__name__}: {e}'[:500],lease_expires=None)
             except Exception: pass
             LOG.error('Publishing approved draft %s failed: %s',day,e);review.notify(f'⚠️ Posting the approved draft for {day} failed: {e}'[:300])
-    return False
+    return posted
 
 def draft_test():
     """Dry run of the writing step with the real sources and AI: prints the draft, both captions and
@@ -1183,7 +1533,7 @@ def draft_test():
     st=state_store.open_store(ROOT);st.check_schema();RUN['store']=st
     try:
         history=st.recent_topics(30);evidence=collect_rss()
-        p=editorial(collect_telegram(),evidence,history,performance(st))
+        p=monetise(editorial(collect_telegram(),evidence,history,performance(st)))
         print(json.dumps({k:p.get(k) for k in ('topic','hook','headline','summary','brief','slides','reel_beats','question','review')},indent=2,ensure_ascii=False))
         print('\n===== Instagram caption =====\n'+caption(p))
         if review.channel():
@@ -1195,6 +1545,10 @@ def draft_test():
 def daily(force_format=None):
     started=time.monotonic();RUN['deadline']=started+limit('RUN_DEADLINE_MINUTES',17)*60;RUN['gemini_down']=False
     day=run_day();fmt=resolve_format(force_format)
+    if fmt=='both' and limit('IG_DAILY_PUBLISH_LIMIT',2)<2:
+        LOG.warning('IG_DAILY_PUBLISH_LIMIT is below 2, so only the reel is made today (set it to 2 or remove it for reel + carousel)');fmt='reel'
+    if fmt=='both' and not shutil.which('ffmpeg'):
+        LOG.warning('FFmpeg is missing, so no reel can be made: today is a carousel only');fmt='carousel'
     preflight(fmt,need_ai=content_mode()!='basic')
     st=state_store.open_store(ROOT);st.check_schema();RUN['store']=st
     run_id,trigger=run_identity();buf=EventBuffer(run_id,day);LOG.addHandler(buf)
@@ -1219,6 +1573,7 @@ def daily(force_format=None):
                 cleanup_media(st,host,older_than=state_store.utcnow()-dt.timedelta(hours=limit('MEDIA_RETENTION_HOURS',24)),keep_days=pending)
             except Exception as e: LOG.warning('Stale media cleanup failed: %s',e)
         if publish_approved(st,host,run_id,now().date().isoformat()): outcome='published'
+        weekly_media_kit(st)
         if quiet_hours() and not env('RUN_DAY'):  # a late-started run must not send a review message at 3 AM
             LOG.info('Quiet hours (%s, %s); no new draft now, the next daytime run makes it',env('QUIET_HOURS','23-8'),now().strftime('%H:%M %Z'))
             if outcome!='published': outcome='skipped'
@@ -1244,10 +1599,19 @@ def daily(force_format=None):
             judge=None if p.get('basic') else (lambda c:judge_photos(c,p))
             found=images.best_cover(p.get('image_queries') or [p.get('image_query') or ''],p.get('topic',''),judge=judge,category=p.get('category',''),prompt=p.get('image_prompt','')) if images.enabled(reviewing) else None;photo=None
             if found: photo,p['image']=found
+            monetise(p)  # funnel, newsletter and sponsor are frozen into the draft here: after the fact-check, before rendering
             check_deadline('rendering')
-            picked=pick_music(p,folder,reviewing) if fmt=='reel' else None  # music first: the reel is cut to its beat
-            paths=render(p,folder,fmt,photo)
-            if fmt=='reel': add_music(p,paths[0],folder,reviewing,picked)
+            # One approved story, both formats: the same draft is rendered as a reel and as a carousel (no extra AI call).
+            fmts=list(FORMATS) if fmt=='both' else [fmt];made={}
+            picked=pick_music(p,folder,reviewing) if 'reel' in fmts else None  # music first: the reel is cut to its beat
+            for f in fmts:
+                try: made[f]=render(p,folder,f,photo)
+                except Exception as e:
+                    if f!='reel' or len(fmts)==1: raise
+                    LOG.warning('The reel could not be rendered (%s); today is a carousel only',str(e)[:200])
+            fmts=[f for f in fmts if f in made];fmt='both' if len(fmts)>1 else fmts[0]
+            if 'reel' in made: add_music(p,made['reel'][0],folder,reviewing,picked)
+            paths=[x for f in fmts for x in made[f]]
             cap=caption(p)
             (folder/'package.json').write_text(json.dumps(p,indent=2,ensure_ascii=False),encoding='utf-8');(folder/'caption.txt').write_text(cap,encoding='utf-8')
             (folder/'accessibility.txt').write_text('\n'.join(unmark(s['heading'])+' — '+s['body'] for s in p['slides']),encoding='utf-8')
@@ -1255,7 +1619,8 @@ def daily(force_format=None):
             st.update_job(day,run_id,status='draft',topic=p['topic'],format=fmt,package=p,review_token='',review_deadline=None,media_urls=None,telegram_post='',container='');outcome='draft'
             if reviewing:
                 # Upload now and publish these same files after approval: what is approved is what posts.
-                urls=upload(st,host,day,paths);token=secrets.token_urlsafe(12)
+                urls={f:upload(st,host,day,made[f]) for f in fmts};token=secrets.token_urlsafe(12)
+                if len(fmts)==1: urls=urls[fmt]  # one format: a plain list, as before
                 if photo is not None:  # the channel gets the clean image (no text on it), like the best news channels
                     clean=folder/'photo.jpg';photo.save(clean,quality=92)
                     p['photo_url']=upload(st,host,day,[clean])[0]
@@ -1268,16 +1633,30 @@ def daily(force_format=None):
                 if isinstance(ref,dict) and ref.get('id'): p['review_msg']=ref;st.update_job(day,run_id,package=p)
                 LOG.info('Draft for %s sent to Telegram for review',day)
             elif host:
-                if st.quota_used('ig:'+day,'ig_publish')>=limit('IG_DAILY_PUBLISH_LIMIT',1): raise QuotaExceeded('IG_DAILY_PUBLISH_LIMIT already used today')
-                cid=create_container(upload(st,host,day,paths),fmt,cap)
+                if st.quota_used('ig:'+day,'ig_publish')>=limit('IG_DAILY_PUBLISH_LIMIT',2): raise QuotaExceeded('IG_DAILY_PUBLISH_LIMIT already used today')
+                urls={f:upload(st,host,day,made[f]) for f in fmts};part=fmts[0]
+                cid=create_container(urls[part],part,cap,paid_label(p))
                 check_deadline('publishing')
                 reserve_publish(st,day)
                 # Persist the container BEFORE publishing: an interruption is then reconcilable, never re-posted.
-                st.update_job(day,run_id,status='publishing',container=cid)
+                # A second format is posted by a later run from 'approved' (no review is on, so the draft counts
+                # as approved): it needs the uploaded files and a posting window.
+                st.update_job(day,run_id,status='publishing',container=cid,media_urls=urls if len(fmts)>1 else urls[part],
+                              review_deadline=(state_store.utcnow()+dt.timedelta(hours=24)).isoformat() if len(fmts)>1 else None)
                 mid=publish_container(cid)
-                st.update_job(day,run_id,status='published',media=mid,lease_expires=None);outcome='published';LOG.info('Published %s',mid)
-                try: cleanup_media(st,host,day=day)
-                except Exception as e: LOG.warning('Media cleanup deferred to next run: %s',e)
+                job={'day':day,'format':fmt,'package':p,'media_urls':urls}
+                p,more=record_post(job,part,mid)
+                st.update_job(day,run_id,status='approved' if more else 'published',media=mid,package=p,lease_expires=None,**({'container':''} if more else {}))
+                outcome='published';LOG.info('Published the %s as %s',part,mid)
+                extra=after_publish(st,dict(job,package=p),part,mid,pending=1 if more else 0)
+                if extra:
+                    p['posts'][part].update(extra)
+                    try: st.update_job(day,run_id,package=p)
+                    except Exception as e: LOG.warning('Could not record the Story/comment of %s: %s',day,e)
+                if more: LOG.info('The %s follows at a later run, at least %s min after',next_part(dict(job,package=p)),limit('POST_GAP_MINUTES',120))
+                else:
+                    try: cleanup_media(st,host,day=day)
+                    except Exception as e: LOG.warning('Media cleanup deferred to next run: %s',e)
             else: LOG.info('Saved draft: %s',folder)
         except Exception as e:
             err=f'{type(e).__name__}: {e}'[:500]
@@ -1403,13 +1782,14 @@ def check(fmt, media_roundtrip=False, ai_ping=False):
 
 def demo(fmt):
     p={'category':'DESIGN DEMO','topic':'Curiosity without limits','slides':[{'heading':a,'body':b} for a,b in [('QUESTION EVERYTHING.','A visual prototype for a more curious world.'),('START WITH A QUESTION.','The best stories turn complicated ideas into clear explanations.'),('LOOK FOR EVIDENCE.','A strong claim deserves strong evidence.'),('KEEP THE NUANCE.','Good science communication makes room for uncertainty.'),('STAY CURIOUS.','Beyond Known. A new perspective every day.')]]}
-    render(p,OUT/('demo-'+fmt),fmt);print('Demo only — never published.')
+    for f in (FORMATS if fmt=='both' else [fmt]): render(p,OUT/('demo-'+f),f)
+    print('Demo only — never published.')
 
 def main():
     logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s')
     a=argparse.ArgumentParser(description='Beyond Known daily studio')
-    a.add_argument('command',choices=['sources','run','check','migrate','daemon','demo','telegram-setup','refresh-audio','pin-latest','image-test','draft-test'])
-    a.add_argument('--format',choices=['carousel','reel'])
+    a.add_argument('command',choices=['sources','run','check','migrate','daemon','demo','telegram-setup','refresh-audio','pin-latest','image-test','draft-test','media-kit'])
+    a.add_argument('--format',choices=['carousel','reel','both'])
     a.add_argument('--media',action='store_true',help='check: also upload, verify and delete a probe file')
     a.add_argument('--ai',action='store_true',help='check: also send one tiny request to the AI provider')
     a.add_argument('--summary',action='store_true',help='sources: only channel names and counts')
@@ -1425,6 +1805,7 @@ def main():
     elif args.command=='refresh-audio': refresh_audio()
     elif args.command=='pin-latest': pin_latest()
     elif args.command=='draft-test': draft_test()
+    elif args.command=='media-kit': media_kit_now()
     elif args.command=='image-test':
         OUT.mkdir(exist_ok=True)
         try:

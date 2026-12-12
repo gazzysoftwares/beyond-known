@@ -45,26 +45,33 @@ def call(method, data=None, files=None, timeout=60):
 def send_review(day, token, paths, caption_text, package, fmt, chat_id=None):
     """Send the draft exactly as it would be posted, then a message with the decision buttons."""
     chat = chat_id or _env('TELEGRAM_ADMIN_CHAT_ID')
-    paths = [Path(p) for p in paths]
-    if fmt == 'reel':
-        with paths[0].open('rb') as f: sent = call('sendVideo', {'chat_id': chat, 'supports_streaming': 'true'}, {'video': f}, timeout=180)
-    else:
-        handles = [p.open('rb') for p in paths[:10]]
+    paths = [Path(p) for p in paths]; both = fmt == 'both'; sent = []
+    # fmt 'both': the reel (first file) and then the slides. One story, two formats, ONE approval.
+    if fmt in ('reel', 'both'):
+        with paths[0].open('rb') as f: sent.append(call('sendVideo', {'chat_id': chat, 'supports_streaming': 'true'}, {'video': f}, timeout=180))
+    if fmt != 'reel':
+        handles = [p.open('rb') for p in (paths[1:] if both else paths)[:10]]
         try:
             media = [{'type': 'photo', 'media': f'attach://p{i}'} for i in range(len(handles))]
-            sent = call('sendMediaGroup', {'chat_id': chat, 'media': json.dumps(media)}, {f'p{i}': h for i, h in enumerate(handles)}, timeout=180)
+            group = call('sendMediaGroup', {'chat_id': chat, 'media': json.dumps(media)}, {f'p{i}': h for i, h in enumerate(handles)}, timeout=180)
+            sent += group if isinstance(group, list) else [group]
         finally:
             for h in handles: h.close()
-    # The preview's message ids, so a Reject can delete the whole draft (slides and buttons) at once.
-    media_ids = [m['message_id'] for m in (sent if isinstance(sent, list) else [sent]) if isinstance(m, dict) and m.get('message_id')]
-    image = package.get('image') or {}
+    # The preview's message ids, so a Reject can delete the whole draft (reel, slides and buttons) at once.
+    media_ids = [m['message_id'] for m in sent if isinstance(m, dict) and m.get('message_id')]
+    image = package.get('image') or {}; sponsor = package.get('sponsor') or {}; funnel = package.get('funnel') or {}
     header = (("⚠️ BASIC CARD (made without AI, NOT fact-checked): check the quotes before approving\n" if package.get('basic') else '')
               + f"📝 Beyond Known draft for {day}\n{package.get('category', '')} · {package.get('topic', '')}\n"
-              f"Fact-check: {str((package.get('review') or {}).get('reason', ''))[:300]}\n"
+              + ("🎬 + 🖼 Reel and carousel of the same story: ONE approval covers both.\n" if both else '')
+              + f"Fact-check: {str((package.get('review') or {}).get('reason', ''))[:300]}\n"
               + (f"Image: {image.get('credit', '')}\n" if image else '')
               + (f"Music: {(package.get('music') or {}).get('credit', '')}\n" if package.get('music') else '')
-              + '\n— Caption —\n')
-    footer = '\n\nApprove to post it at the next scheduled run (18:53 or 21:17 IST). No answer = not posted.'
+              + (f"Sponsor: {sponsor['name']} (labelled in the caption, the channel post and on the end slide)"
+                 + (f" · {sponsor['url']}" if sponsor.get('url') else '') + '\n' if sponsor.get('name') else '')
+              + (f"Newsletter link (channel post): {funnel['newsletter']}\n" if funnel.get('newsletter') else '')
+              + '\n— Caption' + (' (same on the reel and the carousel)' if both else '') + ' —\n')
+    footer = ('\n\nApprove to post it: the reel goes out at the next scheduled run (18:53 or 21:17 IST), the carousel at a later run, at least 2 hours after. No answer = not posted.'
+              if both else '\n\nApprove to post it at the next scheduled run (18:53 or 21:17 IST). No answer = not posted.')
     text = header + caption_text[:CAPTION_LIMIT - len(header) - len(footer)] + footer
     buttons = {'inline_keyboard': [[{'text': '✅ Approve', 'callback_data': f'a:{day}:{token}'},
                                     {'text': '❌ Reject', 'callback_data': f'r:{day}:{token}'}]]}

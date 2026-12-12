@@ -15,16 +15,27 @@ class FakeHost:
 
 
 class FakeIG:
-    """Minimal stand-in for graph.instagram.com."""
-    def __init__(self, container_state='FINISHED', publish_error=False):
+    """Minimal stand-in for graph.instagram.com. Feed posts land in `published`, Stories in `stories`
+    and first comments in `comments`, so each can be counted on its own."""
+    def __init__(self, container_state='FINISHED', publish_error=False, story_error=False, comment_error=None, used=0, total=100):
         self.calls, self.n, self.state, self.publish_error, self.published = [], 0, container_state, publish_error, []
+        self.story_error, self.comment_error, self.used, self.total = story_error, comment_error, used, total
+        self.stories, self.comments, self.containers = [], [], {}
     def __call__(self, method, path, params):
         self.calls.append((method, path))
-        if path.endswith('/content_publishing_limit'): return {'data': [{'quota_usage': 0, 'config': {'quota_total': 100}}]}
+        if path.endswith('/content_publishing_limit'): return {'data': [{'quota_usage': self.used + len(self.published) + len(self.stories), 'config': {'quota_total': self.total}}]}
         if path.endswith('/media_publish'):
+            if params['creation_id'].startswith('s'):
+                if self.story_error: raise RuntimeError('Instagram HTTP 500 (story)')
+                self.stories.append(self.containers[params['creation_id']]); return {'id': '7000' + str(len(self.stories))}
             if self.publish_error: raise RuntimeError('network dropped after request')
             self.published.append(params['creation_id']); return {'id': '9000' + str(len(self.published))}
-        if path.endswith('/media'): self.n += 1; return {'id': f'c{self.n}'}
+        if path.endswith('/comments'):
+            if self.comment_error: raise self.comment_error
+            self.comments.append((path.split('/')[0], params['message'])); return {'id': 'cm' + str(len(self.comments))}
+        if path.endswith('/media'):
+            self.n += 1; cid = ('s' if params.get('media_type') == 'STORIES' else 'c') + str(self.n)
+            self.containers[cid] = dict(params); return {'id': cid}
         if method == 'GET' and 'status_code' in params.get('fields', ''): return {'status_code': self.state}
         if path.endswith('/insights'): return {'data': [{'name': 'reach', 'values': [{'value': 42}]}]}
         return {}
@@ -36,7 +47,8 @@ PACKAGE = {'topic': 'Fixture topic', 'category': 'Science', 'brand_fit': 90, 'ca
 
 BASE_ENV = {'GEMINI_API_KEY': 'k', 'GEMINI_MODEL': 'm', 'IG_USER_ID': '123', 'IG_ACCESS_TOKEN': 't', 'IG_API_VERSION': 'v1.0',
             'DB_BACKEND': 'sqlite', 'GITHUB_ACTIONS': '', 'GITHUB_RUN_ID': '', 'SUPABASE_URL': '', 'SUPABASE_SECRET_KEY': '',
-            'ANALYTICS_DAYS': '7', 'IG_DAILY_PUBLISH_LIMIT': '1', 'MAX_ATTEMPTS_PER_DAY': '2'}
+            'ANALYTICS_DAYS': '7', 'IG_DAILY_PUBLISH_LIMIT': '1', 'MAX_ATTEMPTS_PER_DAY': '2',
+            'MEDIA_KIT_DAYS': '0'}  # the weekly media kit has its own tests
 
 
 class SQLiteStoreTests(unittest.TestCase):
@@ -173,7 +185,7 @@ class DailyRunTests(unittest.TestCase):
         self.assertEqual(sorted(self.host.deleted), sorted(self.host.uploaded))  # temporary media removed
         st = store.open_store(Path(self.dir.name))
         self.assertEqual(st.active_media(), []); self.assertEqual(st.quota_used('ig:' + j['day'], 'ig_publish'), 1)
-        self.assertEqual(st.db.execute('SELECT metrics FROM analytics').fetchone()[0], '{"reach": 42}')
+        self.assertEqual(json.loads(st.db.execute('SELECT metrics FROM analytics').fetchone()[0]), {'reach': 42, 'format': 'carousel'})
         self.assertGreater(st.db.execute('SELECT COUNT(*) FROM run_events').fetchone()[0], 0)
         st.close()
 
@@ -1026,6 +1038,451 @@ class ReviewStatusTest(unittest.TestCase):
             for p in paths: p.write_bytes(b'x')
             ref = main.review.send_review('2026-12-08', 'tok', paths, 'Caption', {'topic': 'T'}, 'carousel')
         self.assertEqual((ref['id'], ref['media']), (32, [30, 31]))
+
+
+# ---- reach and money (two formats per story, Story, first comment, funnel, sponsor, media kit)
+def fake_render(p, folder, fmt, photo=None):
+    """Stands in for the Pillow/FFmpeg renderers: one reel file, or three slides."""
+    folder.mkdir(parents=True, exist_ok=True); out = []
+    for name in (['reel.mp4'] if fmt == 'reel' else [f'slide-{i:02d}.jpg' for i in (1, 2, 3)]):
+        (folder / name).write_bytes(b'x'); out.append(folder / name)
+    return out
+
+
+class TwoFormatTests(unittest.TestCase):
+    """One approved story becomes a reel and a carousel: two posts, tracked in one job, never doubled."""
+    job = DailyRunTests.job; TG = ReviewFlowTests.TG; store = ReviewFlowTests.store; approve = ReviewFlowTests.approve
+    ENV = {'CONTENT_FORMAT': 'both', 'IG_DAILY_PUBLISH_LIMIT': '2'}
+    def setUp(self):
+        ReviewFlowTests.setUp(self)
+        self.more = [patch.dict(os.environ, self.ENV), patch.object(main, 'render', side_effect=fake_render),
+                     patch.object(main, 'pick_music', return_value=(None, None, {})), patch.object(main, 'add_music'),
+                     patch.object(main.shutil, 'which', return_value='/usr/bin/ffmpeg'),
+                     patch.object(main, 'editorial', side_effect=lambda *a: dict(json.loads(json.dumps(PACKAGE)), question='Would you trust it?'))]
+        for p in self.more: p.start()
+    def tearDown(self):
+        for p in reversed(self.more): p.stop()
+        ReviewFlowTests.tearDown(self)
+    def age(self, minutes=121):
+        """Pretend the posts that are live went out `minutes` ago."""
+        st = self.store(); j = st.get_job(main.now().date().isoformat()); p = j['package']
+        for v in p['posts'].values(): v['at'] = (store.utcnow() - main.dt.timedelta(minutes=minutes)).isoformat()
+        st.db.execute('UPDATE jobs SET package=? WHERE day=?', (json.dumps(p), j['day'])); st.close()
+    def quota(self, resource='ig_publish'):
+        st = self.store(); n = st.quota_used('ig:' + main.now().date().isoformat(), resource); st.close(); return n
+    def kinds(self, ig): return [ig.containers[c].get('media_type') for c in ig.published]
+
+    def test_one_approval_posts_the_reel_first_and_the_carousel_two_hours_later(self):
+        ig = FakeIG()
+        with patch.object(main, 'ig', ig):
+            main.daily()
+            j = self.job(); self.assertEqual((j['status'], j['format']), ('draft', 'both'))
+            self.assertEqual(len(self.sent), 1)  # ONE review for both formats
+            self.assertEqual(self.sent[0][5], 'both'); self.assertEqual([x.name for x in self.sent[0][2]], ['reel.mp4', 'slide-01.jpg', 'slide-02.jpg', 'slide-03.jpg'])
+            self.assertEqual((len(j['media_urls']['reel']), len(j['media_urls']['carousel'])), (1, 3))
+            self.assertEqual(main.editorial.call_count, 1)  # one story, one AI draft
+            self.approve(); main.daily()
+            j = self.job(); self.assertEqual(j['status'], 'approved')  # the reel is out, the carousel is still to come
+            self.assertEqual(self.kinds(ig), ['REELS']); self.assertEqual(j['package']['posts']['reel']['media'], '90001'); self.assertEqual(j['media'], '90001')
+            self.assertEqual(self.host.deleted, [])  # the slides are still needed
+            main.daily(); main.daily()  # a backup run minutes later: the gap holds the carousel back
+            self.assertEqual(len(ig.published), 1)
+            self.age(119); main.daily(); self.assertEqual(len(ig.published), 1)
+            self.age(121); main.daily(); main.daily(); main.daily()
+        self.assertEqual(self.kinds(ig), ['REELS', 'CAROUSEL']); j = self.job()
+        self.assertEqual(j['status'], 'published'); self.assertEqual(j['package']['posts']['carousel']['media'], '90002')
+        self.assertEqual(ig.containers[ig.published[0]]['video_url'], j['media_urls']['reel'][0])  # the exact files that were reviewed
+        self.assertEqual(self.quota(), 2); self.assertEqual(self.quota('ig_story'), 2)
+        self.assertEqual(sorted(self.host.deleted), sorted(self.host.uploaded))
+        # Each feed post also went out as a Story (the reel's video, the carousel's cover) and got the question as first comment.
+        self.assertEqual([('video_url' in s, 'image_url' in s) for s in ig.stories], [(True, False), (False, True)])
+        self.assertEqual(ig.stories[1]['image_url'], j['media_urls']['carousel'][0])
+        self.assertEqual(ig.comments, [('90001', 'Would you trust it?'), ('90002', 'Would you trust it?')])
+        self.assertEqual((j['package']['posts']['reel']['story'], j['package']['posts']['reel']['comment']), ('70001', 'cm1'))
+        st = self.store()  # insights are kept for both posts, each with its format
+        with patch.object(main, 'ig', ig): main.collect_analytics(st)
+        rows = {r[0]: json.loads(r[1]) for r in st.db.execute('SELECT media_id,metrics FROM analytics')}
+        self.assertEqual({k: v['format'] for k, v in rows.items()}, {'90001': 'reel', '90002': 'carousel'})
+        self.assertEqual(sorted(main.post_format(r) for r in st.post_performance('2000-01-01')), ['carousel', 'reel'])
+        st.close()
+
+    def test_review_shows_both_and_status_links_each_post(self):
+        self.send.stop(); ref = {'chat': '42', 'id': 5, 'text': 'Draft', 'media': [3, 4]}
+        self.send = patch.object(main.review, 'send_review', side_effect=lambda *a, **k: self.sent.append(a) or ref); self.send.start()
+        ig = FakeIG(); real = ig.__call__; statuses = []
+        calls = lambda m, path, params: {'permalink': f'https://www.instagram.com/p/{path}/'} if params.get('fields') == 'permalink' else real(m, path, params)
+        with patch.object(main, 'ig', calls), patch.object(main.review, 'review_status', side_effect=lambda r, s, links=(): statuses.append((s, list(links)))):
+            main.daily(); self.approve(); main.daily(); self.age(); main.daily()
+        self.assertIn('Instagram reel: posted at', statuses[0][0]); self.assertIn('Instagram carousel: at a later run', statuses[0][0])
+        self.assertEqual(statuses[0][1], [('Open on Instagram', 'https://www.instagram.com/p/90001/')])
+        self.assertIn('POSTED at', statuses[-1][0]); self.assertIn('Instagram (reel and carousel)', statuses[-1][0])
+        self.assertEqual(statuses[-1][1], [('Open the reel', 'https://www.instagram.com/p/90001/'), ('Open the carousel', 'https://www.instagram.com/p/90002/')])
+
+    def test_review_message_sends_reel_and_slides_under_one_approval(self):
+        results = {'sendVideo': {'message_id': 29}, 'sendMediaGroup': [{'message_id': 30}, {'message_id': 31}], 'sendMessage': {'message_id': 32}}; texts = []
+        def call(m, d=None, f=None, timeout=60):
+            if m == 'sendMessage': texts.append(d['text'])
+            return results[m]
+        self.send.stop()
+        try:
+            with tempfile.TemporaryDirectory() as d, patch.object(main.review, 'call', side_effect=call):
+                paths = [Path(d) / n for n in ('reel.mp4', '1.jpg', '2.jpg')]
+                for p in paths: p.write_bytes(b'x')
+                ref = main.review.send_review('2026-12-08', 'tok', paths, 'Caption', {'topic': 'T', 'funnel': {'newsletter': 'https://news.example/join'}}, 'both')
+        finally: self.send.start()
+        self.assertEqual((ref['id'], ref['media']), (32, [29, 30, 31]))  # a Reject removes the reel and the slides
+        self.assertIn('ONE approval covers both', texts[0]); self.assertIn('the carousel at a later run', texts[0])
+        self.assertIn('Approve to post it', texts[0])  # the webhook finds the footer by these words
+        self.assertIn('https://news.example/join', texts[0])
+
+    def test_interrupted_reel_is_reconciled_and_the_carousel_still_posts_once(self):
+        first = FakeIG(publish_error=True)
+        with patch.object(main, 'ig', first): main.daily(); self.approve(); main.daily()
+        self.assertEqual(self.job()['status'], 'publishing'); self.assertEqual(self.quota(), 1)
+        ig = FakeIG(container_state='FINISHED')
+        with patch.object(main, 'ig', ig):
+            main.daily()  # reconcile publishes the pending reel container; the carousel waits for its gap
+            j = self.job(); self.assertEqual((j['status'], j['container'], list(j['package']['posts'])), ('approved', '', ['reel']))
+            self.assertEqual(len(ig.published), 1); self.assertEqual(ig.stories, [])  # no Story or comment from a reconcile
+            self.age(); main.daily(); main.daily()
+        self.assertEqual(len(ig.published), 2); self.assertEqual(self.job()['status'], 'published')
+        self.assertEqual(self.quota(), 2)  # each post charged its slot exactly once
+
+    def test_interrupted_carousel_that_went_out_is_recorded_not_reposted(self):
+        ig = FakeIG()
+        with patch.object(main, 'ig', ig): main.daily(); self.approve(); main.daily()
+        self.age(); ig.publish_error = True
+        with patch.object(main, 'ig', ig): main.daily()
+        j = self.job(); self.assertEqual(j['status'], 'publishing'); self.assertEqual(list(j['package']['posts']), ['reel'])
+        ig2 = FakeIG(container_state='PUBLISHED')  # Instagram did publish the carousel before the connection dropped
+        with patch.object(main, 'ig', ig2): main.daily(); main.daily()
+        j = self.job(); self.assertEqual(ig2.published, []); self.assertEqual(j['status'], 'published')
+        self.assertEqual(sorted(j['package']['posts']), ['carousel', 'reel']); self.assertEqual(j['media'], '90001'); self.assertEqual(self.quota(), 2)
+
+    def test_dead_carousel_container_never_reopens_a_day_whose_reel_is_live(self):
+        ig = FakeIG()
+        with patch.object(main, 'ig', ig): main.daily(); self.approve(); main.daily()
+        self.age(); ig.publish_error = True
+        with patch.object(main, 'ig', ig): main.daily()
+        ig2 = FakeIG(container_state='ERROR')
+        with patch.object(main, 'ig', ig2): main.daily(); main.daily()
+        j = self.job(); self.assertEqual(j['status'], 'published'); self.assertIn('carousel container ERROR', j['error'])  # not 'failed': a failed day is drafted again
+        self.assertEqual(ig2.published, []); self.assertEqual(len(self.sent), 1); self.assertEqual(main.editorial.call_count, 1)
+
+    def test_posting_window_closing_keeps_a_half_posted_day_as_published(self):
+        ig = FakeIG()
+        with patch.object(main, 'ig', ig):
+            main.daily(); self.approve(); main.daily()
+            st = self.store(); st.db.execute('UPDATE jobs SET review_deadline=?', ((store.utcnow() - main.dt.timedelta(minutes=1)).isoformat(),)); st.close()
+            main.daily()
+        j = self.job(); self.assertEqual(j['status'], 'published'); self.assertEqual(len(ig.published), 1)
+        self.assertEqual(sorted(self.host.deleted), sorted(self.host.uploaded))
+        st = self.store(); self.assertIn('Fixture topic', st.recent_topics()); self.assertEqual(len(st.published_since('2000-01-01')), 1); st.close()
+
+    def test_publish_limit_bounds_the_day(self):
+        ig = FakeIG()
+        with patch.dict(os.environ, {'IG_DAILY_PUBLISH_LIMIT': '1'}), patch.object(main, 'ig', ig):
+            main.daily(); self.assertEqual(self.job()['format'], 'reel')  # a limit of 1 means one format: the reel
+            self.approve(); main.daily(); main.daily()
+        self.assertEqual(self.kinds(ig), ['REELS']); self.assertEqual(self.job()['status'], 'published')
+
+    def test_quota_is_charged_per_post_and_blocks_a_third(self):
+        ig = FakeIG()
+        with patch.object(main, 'ig', ig):
+            main.daily(); self.approve()
+            st = self.store(); st.consume_quota('ig:' + main.now().date().isoformat(), 'ig_publish', 1, 2); st.close()  # one slot already used today
+            main.daily(); self.age(); main.daily(); main.daily()
+        self.assertEqual(self.kinds(ig), ['REELS']); self.assertEqual(self.quota(), 2); self.assertEqual(self.job()['status'], 'approved')  # the carousel waits; nothing is over the cap
+
+    def test_without_ffmpeg_or_when_the_reel_fails_the_day_is_a_carousel(self):
+        with patch.object(main.shutil, 'which', return_value=None), patch.object(main, 'ig', FakeIG()): main.daily()
+        j = self.job(); self.assertEqual(j['format'], 'carousel'); self.assertIsInstance(j['media_urls'], list)
+        st = self.store(); st.db.execute('DELETE FROM jobs'); st.close()
+        def flaky(p, folder, fmt, photo=None):
+            if fmt == 'reel': raise RuntimeError('FFmpeg could not render the reel')
+            return fake_render(p, folder, fmt, photo)
+        with patch.object(main, 'render', side_effect=flaky), patch.object(main, 'ig', FakeIG()): main.daily()
+        self.assertEqual(self.job()['format'], 'carousel'); self.assertEqual(self.sent[-1][5], 'carousel')
+
+    def test_single_format_overrides_still_work(self):
+        for fmt in ('reel', 'carousel'):
+            with patch.dict(os.environ, {'CONTENT_FORMAT': fmt}): self.assertEqual(main.resolve_format(), fmt)
+        with patch.dict(os.environ, {'CONTENT_FORMAT': ''}): self.assertEqual(main.resolve_format(), 'both')  # the default
+        with patch.dict(os.environ, {'CONTENT_FORMAT': 'alternate'}): self.assertIn(main.resolve_format(), ('reel', 'carousel'))
+        self.assertEqual(main.resolve_format('reel'), 'reel')
+        with patch.dict(os.environ, {'CONTENT_FORMAT': 'video'}), self.assertRaises(ValueError): main.resolve_format()
+        ig = FakeIG()
+        with patch.dict(os.environ, {'CONTENT_FORMAT': 'reel'}), patch.object(main, 'ig', ig):
+            main.daily(); self.approve(); main.daily(); main.daily()
+        self.assertEqual(self.kinds(ig), ['REELS']); self.assertEqual(self.job()['status'], 'published'); self.assertEqual(len(ig.stories), 1)
+
+    def test_without_review_the_carousel_follows_at_a_later_run(self):
+        ig = FakeIG()
+        with patch.dict(os.environ, {'REQUIRE_APPROVAL': 'false'}), patch.object(main, 'ig', ig):
+            main.daily(); main.daily()
+            j = self.job(); self.assertEqual(j['status'], 'approved'); self.assertEqual(self.kinds(ig), ['REELS']); self.assertEqual(self.host.deleted, [])
+            self.age(); main.daily(); main.daily()
+        self.assertEqual(self.kinds(ig), ['REELS', 'CAROUSEL']); self.assertEqual(self.job()['status'], 'published'); self.assertEqual(self.quota(), 2)
+        self.assertEqual(self.sent, []); self.assertEqual(sorted(self.host.deleted), sorted(self.host.uploaded))
+
+    def test_story_failure_never_touches_the_feed_post(self):
+        ig = FakeIG(story_error=True)
+        with patch.object(main, 'ig', ig), self.assertLogs(main.LOG, 'WARNING') as logs:
+            main.daily(); self.approve(); main.daily(); self.age(); main.daily()
+        self.assertEqual(len(ig.published), 2); self.assertEqual(ig.stories, []); self.assertEqual(self.job()['status'], 'published')
+        self.assertTrue(any('Story for the reel' in x and 'not affected' in x for x in logs.output))
+        self.assertNotIn('story', self.job()['package']['posts']['reel']); self.assertEqual(len(ig.comments), 2)  # the comment still went out
+        main.review.notify.assert_not_called()
+
+    def test_story_can_be_switched_off_and_leaves_instagrams_limit_for_feed_posts(self):
+        ig = FakeIG()
+        with patch.dict(os.environ, {'IG_STORIES': 'false'}), patch.object(main, 'ig', ig):
+            main.daily(); self.approve(); main.daily(); self.age(); main.daily()
+        self.assertEqual((len(ig.published), ig.stories), (2, []))
+        st = self.store(); st.db.execute('DELETE FROM jobs'); st.db.execute('DELETE FROM quota_usage'); st.close(); self.sent.clear()
+        ig = FakeIG(used=98, total=100)  # Instagram's own limit has room for exactly our two feed posts
+        with patch.object(main, 'ig', ig):
+            main.daily(); self.approve(); main.daily(); self.age(); main.daily()
+        self.assertEqual((len(ig.published), ig.stories), (2, [])); self.assertEqual(self.quota('ig_story'), 0)
+        self.assertEqual(self.quota(), 2)  # Stories never use a feed slot
+
+    def test_first_comment_is_best_effort_and_quiet_without_the_permission(self):
+        ig = FakeIG(comment_error=main.IGError('Instagram HTTP 400 (code 10: Application does not have permission for this action)', 10, 400))
+        with patch.object(main, 'ig', ig), self.assertNoLogs(main.LOG, 'WARNING'):
+            main.daily(); self.approve(); main.daily(); self.age(); main.daily()
+        self.assertEqual(len(ig.published), 2); self.assertEqual(ig.comments, []); self.assertEqual(self.job()['status'], 'published')
+        main.review.notify.assert_not_called()
+        self.assertTrue(main.IGError('x', 200, 400).permission); self.assertTrue(main.IGError('x', None, 403).permission); self.assertFalse(main.IGError('x', 100, 400).permission)
+        with patch.object(main, 'ig', FakeIG(comment_error=RuntimeError('Instagram HTTP 500'))), self.assertLogs(main.LOG, 'WARNING'):
+            self.assertEqual(main.seed_comment('90001', 'Why?'), '')  # any other failure: a warning, still no exception
+        with patch.dict(os.environ, {'IG_SEED_COMMENT': 'false'}), patch.object(main, 'ig', side_effect=AssertionError('must not call')):
+            self.assertEqual(main.seed_comment('90001', 'Why?'), '')
+        with patch.object(main, 'ig', side_effect=AssertionError('must not call')): self.assertEqual(main.seed_comment('90001', ''), '')
+
+    def test_trial_reels_are_off_by_default_and_opt_in(self):
+        ig = FakeIG()
+        with patch.object(main, 'ig', ig): main.create_container(['https://media.example/r.mp4'], 'reel', 'Cap')
+        made = ig.containers['c1']; self.assertEqual(made['share_to_feed'], 'true'); self.assertNotIn('trial_params', made)
+        for value, want in (('manual', 'MANUAL'), ('auto', 'SS_PERFORMANCE')):
+            ig = FakeIG()
+            with patch.dict(os.environ, {'IG_TRIAL_REELS': value}), patch.object(main, 'ig', ig):
+                main.create_container(['https://media.example/r.mp4'], 'reel', 'Cap')
+                self.assertEqual(json.loads(ig.containers['c1']['trial_params']), {'graduation_strategy': want}); self.assertNotIn('share_to_feed', ig.containers['c1'])
+                st = self.store()
+                self.assertEqual(main.share_story(st, '2026-12-01', 'reel', ['https://media.example/r.mp4']), '')  # followers don't see a trial reel yet
+                self.assertEqual(main.share_story(st, '2026-12-01', 'carousel', ['https://media.example/1.jpg']), '70001'); st.close()
+        with patch.dict(os.environ, {'IG_TRIAL_REELS': 'sometimes'}), self.assertRaisesRegex(RuntimeError, 'IG_TRIAL_REELS'): main.preflight('reel', need_ai=False)
+
+    def test_one_story_with_two_posts_counts_once_in_performance(self):
+        rows = [{'day': f'2026-12-0{d}', 'topic': f'T{d}', 'category': 'Space', 'metrics': {'reach': 100 * d, 'format': f}} for d in (1, 2) for f in ('reel', 'carousel')]
+        class St:
+            def post_performance(self, day): return rows
+        self.assertIsNone(main.performance(St()))  # 4 posts but only 2 stories: not enough to call a trend
+        rows += [{'day': '2026-12-03', 'topic': 'T3', 'category': 'AI', 'metrics': {'reach': 900, 'format': 'reel'}}]
+        perf = main.performance(St()); self.assertEqual({n['category']: n['posts'] for n in perf['niches']}, {'Space': 2, 'Ai': 1})
+        self.assertEqual(len({t['topic'] for t in perf['top_posts']}), 3)
+
+
+class TwoFormatStoreTests(unittest.TestCase):
+    def test_supabase_reads_every_live_post_without_a_new_column(self):
+        rows = [{'day': '2026-12-10', 'media': '11', 'format': 'both', 'posts': {'reel': {'media': '11'}, 'carousel': {'media': '12'}}},
+                {'day': '2026-12-11', 'media': '13', 'format': 'both', 'posts': {'reel': {'media': '13'}}},   # approved: its carousel is still to come
+                {'day': '2026-12-09', 'media': '9', 'format': 'carousel', 'posts': None}]                    # a row from before two-format days
+        s = FakeSession([FakeResponse(200, rows), FakeResponse(200, [{'day': '2026-12-10', 'topic': 'T', 'format': 'both', 'category': 'Space'}]),
+                         FakeResponse(200, [{'media_id': '11', 'day': '2026-12-10', 'metrics': {'reach': 5, 'format': 'reel'}}, {'media_id': '12', 'day': '2026-12-10', 'metrics': {'reach': 3, 'format': 'carousel'}}])])
+        st = store.SupabaseStore('https://x.supabase.co', 'sb_secret_k', session=s)
+        jobs = st.published_since('2026-12-01'); params = s.requests[0][2]['params']
+        self.assertEqual(params['status'], 'in.(published,approved)'); self.assertEqual(params['select'], 'day,media,format,posts:package->posts')
+        self.assertEqual([sorted((f, v['media']) for f, v in main.job_posts(j).items()) for j in jobs],
+                         [[('carousel', '12'), ('reel', '11')], [('reel', '13')], [('carousel', '9')]])
+        self.assertEqual([(r['media_id'], main.post_format(r)) for r in st.post_performance('2026-12-01')], [('11', 'reel'), ('12', 'carousel')])
+        self.assertEqual(store.SCHEMA_VERSION, 6)  # no migration: an un-migrated project keeps running
+        # Job writes use only columns that already exist.
+        self.assertEqual(store.JOB_FIELDS, {'status', 'topic', 'format', 'container', 'media', 'package', 'error', 'lease_expires', 'review_token', 'review_deadline', 'media_urls', 'telegram_post'})
+
+
+class MoneyTests(unittest.TestCase):
+    """Telegram funnel, sponsor slot (honestly labelled, never on health stories) and the media kit."""
+    P = dict(PACKAGE, topic='Webb finds water', category='Space', headline='Webb finds water on a distant world', emoji='🔭', question='Would you go?',
+             summary='A **new** signal.', slides=[{'heading': 'A **new** signal from afar', 'body': 'Body text'}] * 5)
+    SPONSOR = {'SPONSOR_NAME': 'Acme Labs', 'SPONSOR_URL': 'https://acme.example/offer', 'SPONSOR_LINE': 'Lab kits for curious people.'}
+    CLEAR = {'TELEGRAM_POST_CHAT_ID': '', 'NEWSLETTER_URL': '', 'FUNNEL': '', 'SPONSOR_NAME': '', 'SPONSOR_URL': '', 'SPONSOR_LINE': '', 'SPONSOR_PAID_LABEL': ''}
+    def setUp(self): self.env = patch.dict(os.environ, self.CLEAR); self.env.start()
+    def tearDown(self): self.env.stop()
+    def pkg(self, **k): return main.monetise(dict(json.loads(json.dumps(self.P)), **k))
+
+    def test_funnel_points_to_the_owned_channel_and_fits_the_caption_limits(self):
+        with patch.dict(os.environ, {'TELEGRAM_POST_CHAT_ID': '@thebeyondknown', 'NEWSLETTER_URL': 'https://news.example/join'}):
+            p = self.pkg(); cap = main.caption(p); tg = main.channel_caption(p)
+            self.assertEqual(p['funnel'], {'telegram': '@thebeyondknown', 'newsletter': 'https://news.example/join'})
+            self.assertEqual(sum(line in cap for line in main.FUNNEL_LINES), 1); self.assertIn('link in bio', cap.lower())
+            self.assertLess(cap.index('💬'), cap.index('Telegram')); self.assertLess(cap.index('Telegram'), cap.index('Sources:'))
+            self.assertEqual(len({main.funnel_line(self.pkg(topic=f'Topic {n}')) for n in range(1, 40)}), len(main.FUNNEL_LINES))  # the line rotates
+            self.assertIn('<a href="https://news.example/join">', tg); self.assertTrue(main.review.fits_media_caption(tg))
+            long = self.pkg(caption='C' * 1200, brief=['How it works: ' + 'x' * 150] * 4, hashtags=['#' + 'X' * 30] * 5, sources=[{'url': 'https://a.example/' + 'y' * 250}] * 6,
+                            image={'credit': '"T" by A, CC BY 4.0', 'landing': 'https://commons.wikimedia.org/wiki/File:' + 'x' * 250, 'license_url': 'https://creativecommons.org/licenses/by/4.0/'})
+            with patch.dict(os.environ, self.SPONSOR): long = main.monetise(long)
+            cap = main.caption(long); self.assertLessEqual(len(cap), main.IG_CAPTION_LIMIT)  # Instagram's 2,200
+            self.assertIn('Sponsored by Acme Labs', cap); self.assertEqual(sum(line in cap for line in main.FUNNEL_LINES), 1)
+            self.assertTrue(main.review.fits_media_caption(main.channel_caption(long)))  # Telegram's 1,024: explainer points give way first
+            self.assertIn('Sponsored', main.channel_caption(long)); self.assertIn('news.example', main.channel_caption(long))
+        with patch.dict(os.environ, {'TELEGRAM_POST_CHAT_ID': '-1001234567890'}):
+            p = self.pkg(); self.assertEqual(p['funnel'], {'telegram': 'private'}); self.assertIn('link in bio', main.caption(p).lower())
+        for env in ({'TELEGRAM_POST_CHAT_ID': ''}, {'TELEGRAM_POST_CHAT_ID': '@thebeyondknown', 'FUNNEL': 'off'}, {'TELEGRAM_POST_CHAT_ID': '', 'NEWSLETTER_URL': 'http://not-https.example'}):
+            with patch.dict(os.environ, env):
+                p = self.pkg(); self.assertNotIn('funnel', p); self.assertFalse(any(line in main.caption(p) for line in main.FUNNEL_LINES))
+        self.assertNotIn('Telegram', main.caption(self.P))  # a package without the funnel reads as before
+
+    def test_sponsor_is_disclosed_everywhere_it_appears(self):
+        with patch.dict(os.environ, {**self.SPONSOR, 'TELEGRAM_POST_CHAT_ID': '@thebeyondknown'}):
+            p = self.pkg(); cap = main.caption(p); tg = main.channel_caption(p)
+        lines = cap.split('\n')
+        self.assertEqual(lines[2], 'Sponsored by Acme Labs: Lab kits for curious people.')  # directly under the headline, not buried
+        self.assertNotIn('acme.example', cap)  # Instagram captions can't link
+        self.assertIn('🤝 <b>Sponsored</b> by <a href="https://acme.example/offer">Acme Labs</a>: Lab kits for curious people.', tg)
+        self.assertEqual(main.paid_label(p), {'is_paid_partnership': 'true'}); self.assertEqual(main.paid_label(self.P), {})
+        with patch.dict(os.environ, {**self.SPONSOR, 'SPONSOR_PAID_LABEL': 'false', 'SPONSOR_URL': 'javascript:alert(1)', 'SPONSOR_LINE': ''}):
+            q = self.pkg(); self.assertEqual(main.paid_label(q), {}); self.assertEqual(q['sponsor']['url'], '')
+            self.assertIn('\n\nSponsored by Acme Labs\n\n', main.caption(q)); self.assertIn('🤝 <b>Sponsored</b> by Acme Labs', main.channel_caption(q))
+        # What was approved is what posts: removing the variables later does not change an approved draft.
+        self.assertIn('Sponsored by Acme Labs', main.caption(p)); self.assertNotIn('Sponsored', main.caption(self.pkg()))
+        with tempfile.TemporaryDirectory() as t:  # the end slide and the reel end card draw with the sponsor and the funnel
+            paths = main.design.carousel(p, Path(t)); plain = main.design.carousel(self.P, Path(t) / 'plain')
+            with main.Image.open(paths[-1]) as a, main.Image.open(plain[-1]) as b:
+                self.assertEqual(a.size, (main.design.W, main.design.H_POST)); self.assertNotEqual(a.tobytes(), b.tobytes())
+                foot = (main.design.W // 2, main.design.H_POST - main.design.FOOT - 20, main.design.W, main.design.H_POST - main.design.FOOT + 20)
+                self.assertNotEqual(a.crop(foot).tobytes(), b.crop(foot).tobytes())  # "PRESENTED BY ACME LABS" sits in the footer
+        d = main.design; end = d._reel_layer(p, 4, 5, None); bare = d._reel_layer(self.P, 4, 5, None)
+        self.assertNotEqual(end.tobytes(), bare.tobytes())
+        box = end.crop((0, d.REEL_TOP + 80, d.W, d.H_REEL)).getbbox()
+        self.assertLessEqual(box[3] + d.REEL_TOP + 80, d.REEL_SAFE_BOTTOM + 24); self.assertLessEqual(box[2], d.M + d.REEL_TEXT_W + 24)  # still inside the phone-safe zone
+
+    def test_sponsor_never_appears_on_health_stories(self):
+        with patch.dict(os.environ, {**self.SPONSOR, 'TELEGRAM_POST_CHAT_ID': '@thebeyondknown'}):
+            for cat in ('Health & Mind', ' health & mind '):
+                p = self.pkg(category=cat)
+                self.assertNotIn('sponsor', p); self.assertNotIn('Sponsored', main.caption(p)); self.assertNotIn('Sponsored', main.channel_caption(p)); self.assertNotIn('Acme', json.dumps(p))
+                self.assertEqual(main.paid_label(p), {}); self.assertIn('funnel', p)  # the channel pointer is ours, not an ad: it stays
+            stale = main.monetise(dict(self.pkg(), category='Health & Mind'))  # a sponsor left over in a package is removed, too
+            self.assertNotIn('sponsor', stale)
+            sponsored = self.pkg(category='Space')
+            health = self.pkg(category='Health & Mind')
+        d = main.design
+        foot = (d.W // 2, d.H_POST - d.FOOT - 20, d.W, d.H_POST - d.FOOT + 20)
+        with tempfile.TemporaryDirectory() as t:
+            with main.Image.open(d.carousel(health, Path(t) / 'h')[-1]) as a, main.Image.open(d.carousel(dict(health, funnel=None), Path(t) / 'n')[-1]) as b, \
+                 main.Image.open(d.carousel(sponsored, Path(t) / 's')[-1]) as c:
+                self.assertEqual(a.crop(foot).tobytes(), b.crop(foot).tobytes())      # nothing in the health story's footer...
+                self.assertNotEqual(c.crop(foot).tobytes(), b.crop(foot).tobytes())   # ...where a sponsored story shows "PRESENTED BY"
+
+    def test_sponsor_cannot_reach_the_writer_or_the_fact_check(self):
+        seen = []
+        def fake_ai(prompt, data, small=None, images=None): seen.append(prompt + json.dumps(data) + json.dumps(small)); return {'skip': True}
+        with patch.dict(os.environ, {**BASE_ENV, **self.SPONSOR, 'NEWSLETTER_URL': 'https://news.example/join'}), patch.object(main, 'ai', side_effect=fake_ai), self.assertRaises(ValueError):
+            main.editorial([], [{'url': 'https://a.example/1', 'text': 'x — y'}, {'url': 'https://b.example/2', 'text': 'x — y'}], [])
+        self.assertTrue(seen); self.assertFalse(any(w in s for s in seen for w in ('Acme', 'acme.example', 'Lab kits', 'news.example')))
+        charter = (Path(main.__file__).parent / 'editorial.md').read_text(encoding='utf-8'); self.assertNotIn('ponsor', charter)
+
+    def test_paid_partnership_label_is_sent_and_a_refusal_never_blocks_the_post(self):
+        ig = FakeIG()
+        with patch.dict(os.environ, BASE_ENV), patch.object(main, 'ig', ig): main.create_container(['https://media.example/r.mp4'], 'reel', 'Cap', {'is_paid_partnership': 'true'})
+        self.assertEqual(ig.containers['c1']['is_paid_partnership'], 'true')
+        real = FakeIG(); seen = []
+        def refuse(method, path, params):
+            seen.append(dict(params))
+            if params.get('is_paid_partnership'): raise main.IGError('Instagram HTTP 400 (code 100: not eligible)', 100, 400)
+            return real(method, path, params)
+        with patch.dict(os.environ, BASE_ENV), patch.object(main, 'ig', refuse), patch.object(main.review, 'notify') as note:
+            cid = main.create_container(['https://media.example/1.jpg', 'https://media.example/2.jpg'], 'carousel', 'Cap', {'is_paid_partnership': 'true'})
+        self.assertEqual(real.containers[cid]['media_type'], 'CAROUSEL'); self.assertNotIn('is_paid_partnership', real.containers[cid])
+        note.assert_called_once(); self.assertIn('Paid partnership', note.call_args[0][0])
+        self.assertFalse(any(x.get('is_paid_partnership') for x in seen if x.get('is_carousel_item')))  # the label belongs to the post, not its slides
+
+
+class MediaKitTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory(); self.st = store.SQLiteStore(Path(self.dir.name) / 's.sqlite3')
+        self.env = patch.dict(os.environ, {**BASE_ENV, 'QUIET_HOURS': 'off', 'MEDIA_KIT_DAYS': '', 'TELEGRAM_BOT_TOKEN': '123:' + 'A' * 35, 'TELEGRAM_ADMIN_CHAT_ID': '42'}); self.env.start()
+        self.note = patch.object(main.review, 'notify'); self.sent = self.note.start()
+        today = main.now().date(); day = lambda n: (today - main.dt.timedelta(days=n)).isoformat()
+        for n, (reel, car) in enumerate([(4000, 900), (2000, 700)], 1):
+            self.st.claim(day(n), 'r', 60, 2)
+            self.st.update_job(day(n), 'r', status='published', topic=f'Story {n}', format='both', package={'category': 'Space'})
+            self.st.upsert_analytics(f'1{n}', day(n), {'reach': reel, 'views': reel * 3, 'saved': 40, 'shares': 80, 'format': 'reel'})
+            self.st.upsert_analytics(f'2{n}', day(n), {'reach': car, 'views': car * 2, 'saved': 30, 'shares': 10, 'format': 'carousel'})
+    def tearDown(self): self.note.stop(); self.env.stop(); self.st.close(); self.dir.cleanup()
+    def ig(self, deny=()):
+        calls = []
+        def fake(method, path, params):
+            calls.append((path, dict(params))); metric = params.get('metric', '')
+            if any(d in path for d in deny): raise main.IGError('Instagram HTTP 400 (code 10: Application does not have permission for this action)', 10, 400)
+            if path == '123': return {'id': '123', 'username': 'the.beyond.known', 'followers_count': 1500, 'media_count': 40}
+            if 'follower_demographics' in metric:
+                data = {'country': [('IN', 600), ('US', 300), ('GB', 100)], 'age': [('18-24', 500), ('25-34', 500)], 'gender': [('M', 700), ('F', 300)]}[params['breakdown']]
+                return {'data': [{'name': 'follower_demographics', 'total_value': {'breakdowns': [{'dimension_keys': [params['breakdown']], 'results': [{'dimension_values': [k], 'value': v} for k, v in data]}]}}]}
+            if path == '123/insights': return {'data': [{'name': 'reach', 'total_value': {'value': 45000}}, {'name': 'views', 'total_value': {'value': 120000}}]}
+            if params.get('fields') == 'permalink': return {'permalink': f'https://www.instagram.com/p/{path}/'}
+            return {}
+        fake.calls = calls; return fake
+
+    def test_kit_has_what_a_sponsor_asks_for_and_is_saved_and_sent(self):
+        fake = self.ig()
+        with patch.object(main, 'ig', fake): kit = main.media_kit(self.st)
+        self.assertEqual(kit['profile'], {'username': 'the.beyond.known', 'followers_count': 1500, 'media_count': 40})
+        self.assertEqual(kit['totals'], {'reach': 45000, 'views': 120000})
+        self.assertEqual(kit['posts']['by_format'], {'carousel': {'posts': 2, 'avg_reach': 800, 'avg_views': 1600}, 'reel': {'posts': 2, 'avg_reach': 3000, 'avg_views': 9000}})
+        self.assertEqual(kit['posts']['saves_shares_rate_pct'], round(100 * 320 / 7600, 2))
+        self.assertEqual([(t['topic'], t['format'], t['url']) for t in kit['posts']['top_posts']][0], ('Story 1', 'reel', 'https://www.instagram.com/p/11/'))
+        self.assertEqual(kit['audience'], {'country': {'IN': 60.0, 'US': 30.0, 'GB': 10.0}, 'age': {'18-24': 50.0, '25-34': 50.0}, 'gender': {'M': 70.0, 'F': 30.0}})
+        self.assertEqual(kit['unavailable'], {})
+        totals = next(p for path, p in fake.calls if path == '123/insights' and 'reach' in p.get('metric', ''))
+        self.assertEqual((totals['period'], totals['metric_type'], totals['until'] - totals['since']), ('day', 'total_value', 30 * 86400))
+        demo = next(p for path, p in fake.calls if 'follower_demographics' in p.get('metric', ''))
+        self.assertEqual((demo['period'], demo['metric_type'], demo['breakdown']), ('lifetime', 'total_value', 'country'))
+        self.assertEqual(json.loads(self.st.get_setting('media_kit')['value']), kit)  # kept in the store for reuse
+        text = self.sent.call_args[0][0]
+        for want in ('Followers: 1,500', 'Reach: 45,000', 'views: 120,000', 'Average reel: reach 3,000', 'Average carousel: reach 800', 'Saves + shares: 4.21% of reach', 'Story 1', 'IN 60.0%', '18-24 50.0%', 'M 70.0%'):
+            self.assertIn(want, text)
+        self.assertNotIn('Not available', text); self.assertLessEqual(len(text), 4096)
+
+    def test_kit_degrades_section_by_section(self):
+        with patch.object(main, 'ig', self.ig(deny=('insights',))): kit = main.media_kit(self.st)  # no insights permission
+        self.assertEqual(sorted(kit['unavailable']), ['audience', 'totals']); self.assertIn('profile', kit); self.assertEqual(kit['posts']['posts'], 4)
+        text = self.sent.call_args[0][0]; self.assertIn('Followers: 1,500', text); self.assertIn('instagram_business_manage_insights', text); self.assertIn('Average reel', text)
+        with patch.object(main, 'ig', side_effect=RuntimeError('Instagram HTTP 500')): kit = main.media_kit(self.st)  # Instagram down: our own numbers remain
+        self.assertEqual(sorted(kit['unavailable']), ['audience', 'profile', 'totals']); self.assertEqual(kit['posts']['top_posts'][0]['url'], '')
+        self.assertEqual(json.loads(self.st.get_setting('media_kit')['value'])['unavailable'], kit['unavailable'])
+        class Broken:
+            def post_performance(self, day): raise RuntimeError('db down')
+            def set_setting(self, k, v): self.saved = v
+        with patch.object(main, 'ig', side_effect=RuntimeError('Instagram HTTP 500')): kit = main.media_kit(Broken())  # nothing at all: still no exception
+        self.assertEqual(sorted(kit['unavailable']), ['audience', 'posts', 'profile', 'totals']); self.assertIn('Not available', self.sent.call_args[0][0])
+        small = self.ig(); few = lambda m, path, params: {'data': []} if 'follower_demographics' in params.get('metric', '') else small(m, path, params)
+        with patch.object(main, 'ig', few): kit = main.media_kit(self.st)  # under 100 followers Meta returns no audience
+        self.assertIn('100+ followers', kit['unavailable']['audience']); self.assertIn('totals', kit)
+
+    def test_kit_runs_once_a_week_and_never_fails_a_run(self):
+        with patch.object(main, 'media_kit') as kit:
+            main.weekly_media_kit(self.st); self.assertEqual(kit.call_count, 1)  # never made: make it
+            self.st.set_setting('media_kit', json.dumps({'generated_at': (store.utcnow() - main.dt.timedelta(days=6)).isoformat()}))
+            main.weekly_media_kit(self.st); self.assertEqual(kit.call_count, 1)
+            self.st.set_setting('media_kit', json.dumps({'generated_at': (store.utcnow() - main.dt.timedelta(days=7, minutes=1)).isoformat()}))
+            main.weekly_media_kit(self.st); self.assertEqual(kit.call_count, 2)
+            with patch.dict(os.environ, {'MEDIA_KIT_DAYS': '0'}): main.weekly_media_kit(self.st)
+            with patch.object(main, 'quiet_hours', return_value=True): main.weekly_media_kit(self.st)  # no Telegram message at night
+            with patch.dict(os.environ, {'IG_ACCESS_TOKEN': ''}): main.weekly_media_kit(self.st)
+            self.assertEqual(kit.call_count, 2)
+            kit.side_effect = RuntimeError('boom'); main.weekly_media_kit(self.st)  # logged, not raised
+            self.assertEqual(kit.call_count, 3)
+        self.st.set_setting('media_kit', 'not json')
+        with patch.object(main, 'media_kit') as kit: main.weekly_media_kit(self.st)  # a damaged setting is skipped, not fatal
+
+    def test_workflow_passes_the_new_settings_and_modes(self):
+        listed = (Path(main.__file__).parent / '.github/workflows/daily.yml').read_text(encoding='utf-8'); example = (Path(main.__file__).parent / '.env.example').read_text(encoding='utf-8').replace('\r', '')
+        for var in ('POST_GAP_MINUTES', 'IG_STORIES', 'IG_DAILY_STORY_LIMIT', 'IG_SEED_COMMENT', 'IG_TRIAL_REELS', 'FUNNEL', 'NEWSLETTER_URL', 'SPONSOR_NAME', 'SPONSOR_URL', 'SPONSOR_LINE', 'SPONSOR_PAID_LABEL', 'MEDIA_KIT_DAYS'):
+            self.assertIn(f'{var}: ${{{{ vars.{var} }}}}', listed, var); self.assertIn(f'\n{var}=', example, var)
+        self.assertIn('media-kit) python main.py media-kit ;;', listed); self.assertIn('draft-test, media-kit]', listed); self.assertIn('options: [auto, both, carousel, reel]', listed)
+        self.assertIn('\nCONTENT_FORMAT=both', example); self.assertIn('\nIG_DAILY_PUBLISH_LIMIT=2', example)
 
 
 if __name__ == '__main__': unittest.main()

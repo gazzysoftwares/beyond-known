@@ -3,24 +3,27 @@ name: Daily post
 on:
   schedule:
     # Every run: publish approved drafts, expire stale ones, then make today's draft if none exists.
+    # One approved story is posted twice: the reel at the first run after the approval, the carousel at a
+    # later run, at least 2 hours after (13:23 and 15:47 UTC are 2 h 24 min apart).
     # 04:25 UTC = 09:55 IST: today's draft is made (2-5 min) and reaches Telegram around 10:00 IST.
     # The Cloudflare scheduler (scheduler/) starts these on time; GitHub's own schedule is only a late backup.
     - cron: '25 4 * * *'
-    # 13:23 UTC = 18:53 IST: posts the draft if it was approved (or makes it, if the first run was dropped).
+    # 13:23 UTC = 18:53 IST: posts the reel if the draft was approved (or makes the draft, if the first run was dropped).
     - cron: '23 13 * * *'
-    # 15:47 UTC = 21:17 IST: backup; posts a late approval. A run with nothing to do exits in seconds.
+    # 15:47 UTC = 21:17 IST: posts the carousel of the same story (or a late approval's reel; its carousel
+    # then goes out with the next morning's run). A run with nothing to do exits in seconds.
     - cron: '47 15 * * *'
   workflow_dispatch:
     inputs:
       mode:
-        description: 'sources = list channels/posts found (no AI, no DB); check = config/DB/quotas; check-media = + storage probe; check-ai = + one AI request; draft-test = write a draft and print it (nothing saved, sent or posted); run = full daily run'
+        description: 'sources = list channels/posts found (no AI, no DB); check = config/DB/quotas; check-media = + storage probe; check-ai = + one AI request; draft-test = write a draft and print it (nothing saved, sent or posted); media-kit = build the sponsor media kit now and send it to Telegram; run = full daily run'
         type: choice
-        options: [check, check-media, check-ai, run, sources, telegram-setup, refresh-audio, pin-latest, image-test, draft-test]
+        options: [check, check-media, check-ai, run, sources, telegram-setup, refresh-audio, pin-latest, image-test, draft-test, media-kit]
         default: check
       format:
         description: 'Content format override'
         type: choice
-        options: [auto, carousel, reel]
+        options: [auto, both, carousel, reel]
         default: auto
       day:
         description: 'Test only: run for this day (YYYY-MM-DD, e.g. 2000-01-01) instead of today'
@@ -85,6 +88,21 @@ jobs:
       IMAGE_SOURCE: ${{ vars.IMAGE_SOURCE }}
       MUSIC: ${{ vars.MUSIC }}
       CONTENT_MODE: ${{ vars.CONTENT_MODE }}
+      # Reach: reel + carousel of one story, Story share, first comment, trial reels (see DEPLOYMENT.md)
+      POST_GAP_MINUTES: ${{ vars.POST_GAP_MINUTES }}
+      IG_STORIES: ${{ vars.IG_STORIES }}
+      IG_DAILY_STORY_LIMIT: ${{ vars.IG_DAILY_STORY_LIMIT }}
+      IG_SEED_COMMENT: ${{ vars.IG_SEED_COMMENT }}
+      IG_TRIAL_REELS: ${{ vars.IG_TRIAL_REELS }}
+      INSTAGRAM_HANDLE: ${{ vars.INSTAGRAM_HANDLE }}
+      # Money: Telegram funnel, newsletter link, sponsor slot, weekly media kit
+      FUNNEL: ${{ vars.FUNNEL }}
+      NEWSLETTER_URL: ${{ vars.NEWSLETTER_URL }}
+      SPONSOR_NAME: ${{ vars.SPONSOR_NAME }}
+      SPONSOR_URL: ${{ vars.SPONSOR_URL }}
+      SPONSOR_LINE: ${{ vars.SPONSOR_LINE }}
+      SPONSOR_PAID_LABEL: ${{ vars.SPONSOR_PAID_LABEL }}
+      MEDIA_KIT_DAYS: ${{ vars.MEDIA_KIT_DAYS }}
       RUN_DAY: ${{ github.event_name != 'schedule' && inputs.day || '' }}
       MODE: ${{ github.event_name == 'schedule' && 'run' || inputs.mode }}
       FORMAT: ${{ github.event_name == 'schedule' && 'auto' || inputs.format }}
@@ -167,6 +185,7 @@ jobs:
             pin-latest) python main.py pin-latest ;;
             image-test) python main.py image-test ;;
             draft-test) python main.py draft-test ;;
+            media-kit) python main.py media-kit ;;
             *) python main.py check $fmt ;;
           esac
 

@@ -182,17 +182,20 @@ class SQLiteStore:
         return cur.rowcount == 1
 
     def published_since(self, day):
-        return [dict(r) for r in self.db.execute("SELECT day,media FROM jobs WHERE status='published' AND day>=? ORDER BY day", (day,))]
+        """Jobs with something live on Instagram since `day`: published ones, and approved ones still waiting
+        to post their second format. The package carries each post's media id (package['posts'])."""
+        return [self._job(r) for r in self.db.execute("SELECT day,media,format,package FROM jobs WHERE status IN ('published','approved') AND day>=? ORDER BY day", (day,))]
 
     def post_performance(self, day):
-        """Published posts since `day` with their topic, category and latest Instagram metrics."""
-        rows = self.db.execute("SELECT j.day,j.topic,j.package,a.metrics FROM analytics a JOIN jobs j ON j.day=a.day WHERE j.status='published' AND j.day>=? ORDER BY j.day", (day,))
+        """Published posts since `day` with their topic, category and latest Instagram metrics: one row per
+        Instagram post, so a day with a reel and a carousel gives two."""
+        rows = self.db.execute("SELECT j.day,j.topic,j.format,j.package,a.media_id,a.metrics FROM analytics a JOIN jobs j ON j.day=a.day WHERE j.status='published' AND j.day>=? ORDER BY j.day", (day,))
         out = []
         for r in rows:
             try: pkg = json.loads(r['package'] or '{}')
             except ValueError: pkg = {}
             cat = pkg.get('category', '') if isinstance(pkg, dict) else ''
-            out.append({'day': r['day'], 'topic': r['topic'], 'category': cat, 'metrics': json.loads(r['metrics'] or '{}')})
+            out.append({'day': r['day'], 'topic': r['topic'], 'category': cat, 'format': r['format'], 'media_id': r['media_id'], 'metrics': json.loads(r['metrics'] or '{}')})
         return out
 
     def consume_quota(self, period, resource, amount, limit):
@@ -329,14 +332,16 @@ class SupabaseStore:
         return self.rpc('bk_begin_publish', p_day=day, p_run_id=run_id, p_lease_seconds=lease_seconds) is True
 
     def published_since(self, day):
-        return self._req('GET', '/bk_jobs', {'select': 'day,media', 'status': 'eq.published', 'day': 'gte.' + day, 'order': 'day.asc'})
+        rows = self._req('GET', '/bk_jobs', {'select': 'day,media,format,posts:package->posts', 'status': 'in.(published,approved)', 'day': 'gte.' + day, 'order': 'day.asc'})
+        return [{'day': r['day'], 'media': r.get('media') or '', 'format': r.get('format') or '', 'package': {'posts': r.get('posts')}} for r in rows or []]
 
     def post_performance(self, day):
-        jobs = {str(j['day']): j for j in self._req('GET', '/bk_jobs', {'select': 'day,topic,category:package->>category', 'status': 'eq.published', 'day': 'gte.' + day})}
+        jobs = {str(j['day']): j for j in self._req('GET', '/bk_jobs', {'select': 'day,topic,format,category:package->>category', 'status': 'eq.published', 'day': 'gte.' + day})}
         out = []
-        for a in self._req('GET', '/bk_analytics', {'select': 'day,metrics', 'day': 'gte.' + day, 'order': 'day.asc'}):
+        for a in self._req('GET', '/bk_analytics', {'select': 'media_id,day,metrics', 'day': 'gte.' + day, 'order': 'day.asc'}):
             j = jobs.get(str(a['day']))
-            if j: out.append({'day': str(a['day']), 'topic': j.get('topic') or '', 'category': j.get('category') or '', 'metrics': a.get('metrics') or {}})
+            if j: out.append({'day': str(a['day']), 'topic': j.get('topic') or '', 'category': j.get('category') or '', 'format': j.get('format') or '',
+                              'media_id': a.get('media_id') or '', 'metrics': a.get('metrics') or {}})
         return out
 
     def consume_quota(self, period, resource, amount, limit):
