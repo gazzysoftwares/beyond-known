@@ -853,7 +853,7 @@ def _voiced_frames(p):
             else: _pop(im, img, x, y, z, sp['centred'])
         if 0 < g <= SCAN:  # one lime line sweeps down the hook while it settles
             y = round((REEL_TEXT_TOP - OV_TOP - 30) + (REEL_SAFE_BOTTOM - REEL_TEXT_TOP + 30) * (g / SCAN) ** 0.8)
-            ImageDraw.Draw(im, 'RGBA').rectangle((M, y, M + REEL_TEXT_W, y + 5), fill=LIME + (round(230 * (1 - g / (SCAN + 1))),))
+            ImageDraw.Draw(im, 'RGBA').rectangle((M, y, M + REEL_TEXT_W - 1, y + 5), fill=LIME + (round(230 * (1 - g / (SCAN + 1))),))
         yield im
 
 
@@ -954,17 +954,37 @@ def _stamp(im, sprite, x, y):
     if box[2] > box[0] and box[3] > box[1]: im.alpha_composite(sprite, (max(0, x), max(0, y)), box)
 
 
-def pop_box(sprite_w, sprite_h, x, y, z, centred):
+POP_L, POP_R = 48, M + REEL_TEXT_W         # a pop stays inside the column both players leave free, even for its one big frame
+POP_BOTTOM = REEL_SAFE_BOTTOM - OV_TOP    # (strip coordinates, like every y below)
+
+
+def pop_box(sprite_w, sprite_h, x, y, z, centred, ink=None):
     """Where a word lands while it pops (scale z). A landing word grows from its LEFT edge, into the empty space
     where the next word will appear, so it never covers the word before it ("THESETTINGS" for a frame); the
-    hook, already whole on screen, settles around its centre. Returns (x, y, w, h)."""
+    hook, already whole on screen, settles around its centre. The pop never leaves the safe column: a word
+    that ends its line lands with less of it, and one at the bottom is pushed up, not down. `ink` is the box of
+    the letters inside the sprite (the rest is soft shadow, which may cross). Returns (x, y, w, h)."""
+    l, t, r, b = ink or (0, 0, sprite_w, sprite_h)
+    if z > 1:
+        if centred:
+            c = x + sprite_w / 2
+            most = min((c - POP_L) / max(1e-6, sprite_w / 2 - l), (POP_R - c) / max(1e-6, r - sprite_w / 2))
+        else: most = (POP_R - x) / max(1e-6, r)
+        z = max(1.0, min(z, most))
     w, h = max(1, round(sprite_w * z)), max(1, round(sprite_h * z))
-    return (x - (w - sprite_w) / 2 if centred else x), y - (h - sprite_h) / 2, w, h
+    by = y - (h - sprite_h) / 2
+    if z > 1: by -= max(0.0, by + b * z - max(POP_BOTTOM, y + b))
+    return (x - (w - sprite_w) / 2 if centred else x), by, w, h
+
+
+def _ink(sprite):
+    """The box of a sprite's letters and markers, without the fading edge of its shadow."""
+    return sprite.getchannel('A').point(lambda a: 255 if a > 200 else 0).getbbox()
 
 
 def _pop(im, sprite, x, y, z, centred):
-    bx, by, w, h = pop_box(sprite.width, sprite.height, x, y, z, centred)
-    _stamp(im, sprite.resize((w, h), Image.BICUBIC), bx, by)
+    bx, by, w, h = pop_box(sprite.width, sprite.height, x, y, z, centred, _ink(sprite) if z > 1 else None)
+    _stamp(im, sprite if (w, h) == sprite.size else sprite.resize((w, h), Image.BICUBIC), bx, by)
 
 
 def _sprites(p):

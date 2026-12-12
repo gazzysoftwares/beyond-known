@@ -305,6 +305,15 @@ def gemini_request(text, model, name):
             'response_format': {'type': 'audio'}, 'generation_config': {'speech_config': [{'voice': name}]}}
 
 
+def _reason(r, key):
+    """The error status and message of a refused request, shortened, for the log; '' when there is none."""
+    try: err = r.json().get('error') or {}
+    except Exception: return ''
+    if not isinstance(err, dict): return ''
+    text = ' '.join(str(err.get(k) or '') for k in ('status', 'message')).replace(key, '[key]').strip()
+    return ': ' + re.sub(r'\s+', ' ', text)[:110] if text else ''
+
+
 def gemini(text, out, timeout=(10, 60)):
     """Gemini TTS: (wav path, None: it returns audio only, voice name). Each model is asked once, never
     retried: a quota error (429), any other refusal, a timeout or a reply without audio (a blocked script
@@ -312,15 +321,16 @@ def gemini(text, out, timeout=(10, 60)):
     travels in a header and is never logged."""
     key = _env('GEMINI_API_KEY')
     if not key: raise RuntimeError('GEMINI_API_KEY is not set')
-    name = gemini_voice(); last = 'no TTS model'
+    name = gemini_voice(); last = None
     models = [_env('GEMINI_TTS_MODEL')] if _env('GEMINI_TTS_MODEL') else GEMINI_TTS
     for model in models:
         if not re.fullmatch(r'[\w.-]+', model): raise ValueError('GEMINI_TTS_MODEL is not a model name')
+        if last: LOG.warning('Gemini TTS %s; trying %s', last, model)  # every model's own reason is in the log, not only the last one's
         try: r = requests.post(GEMINI_URL, headers={'x-goog-api-key': key}, timeout=timeout, json=gemini_request(text, model, name))
         except requests.RequestException as e:
             last = f'{model}: {type(e).__name__}'; continue
-        if not r.ok:
-            last = f'{model}: HTTP {r.status_code}' + (' (quota used up)' if r.status_code == 429 else ''); continue
+        if not r.ok:  # the API's own reason goes to the log (never the key): a wrong field or model name must not hide behind the fallback
+            last = f'{model}: HTTP {r.status_code}' + (' (quota used up)' if r.status_code == 429 else '') + _reason(r, key); continue
         try:
             data = [c['data'] for s in r.json()['steps'] if s.get('type') == 'model_output' for c in s.get('content') or [] if c.get('type') == 'audio' and c.get('data')][-1]
             raw = base64.b64decode(data)
@@ -332,7 +342,7 @@ def gemini(text, out, timeout=(10, 60)):
             with wave.open(str(out), 'wb') as w:
                 w.setnchannels(1); w.setsampwidth(2); w.setframerate(RATE); w.writeframes(raw)
         return out, None, f'Gemini {name}'
-    raise RuntimeError(last)
+    raise RuntimeError(last or 'no TTS model')
 
 
 ENGINES = {'kokoro': kokoro, 'gemini': gemini}

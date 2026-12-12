@@ -206,18 +206,19 @@ Supabase project from pausing.
       the docs' list of 30), `VOICE_GEMINI_NAME` changes it; keep one, it is the account's narrator. Each
       model is asked once, never retried: HTTP 429 (quota), any other refusal, a timeout (10 s to connect,
       60 s to answer) or a reply without audio (a blocked script) all move on, and after the second model
-      Kokoro narrates. At most `TTS_DAILY_REQUEST_LIMIT`=3 attempts a day. **Cost:** free while the key's
+      Kokoro narrates. At most `TTS_DAILY_REQUEST_LIMIT`=3 narrations a day are attempted with Gemini (each is one
+      request, two when the first model refuses). **Cost:** free while the key's
       Google project has no billing account; a project with billing is charged for TTS, and the free daily
       limit is not published (see it per project at https://aistudio.google.com/rate-limit). The request
       has **not been run against the live API** from the development machine: the first cloud run is the test
       (look for "Narration: Gemini Puck … word times from the aligner" in the log; "Voice engine gemini
-      unavailable (…)" names the reason when Kokoro took over).
+      unavailable (…)" names the reason when Kokoro took over, with the API's own error status and message).
     - **Word times for Gemini's audio** (`voice.align`): Gemini returns audio only, so a small local model
       lines it up with the script: faster-whisper `tiny.en` (MIT, int8, CPU, about 78 MB, pinned by
       revision and SHA-256, `requirements-align.txt`, installed and cached by its own workflow steps only
       when `VOICEOVER=gemini`). It is forced alignment: the model is told the words and asked when each is
       said, then sentence starts are moved onto the pauses FFmpeg finds. Measured against Kokoro's exact
-      word times on six scripts (369 words): **median 38 ms off, 90% within 128 ms, 72% within two video
+      word times on six scripts (369 words): **median 38 ms off, 90% within 126 ms, 72% within two video
       frames**, about 1.5 s of work. The same pass says whether the audio is the script at all (confidence
       about 0.9 for the right script, 0.1 for another; under 0.5 the audio is refused and Kokoro narrates).
       If the aligner is not installed the times are estimated from syllables and pauses and each caption
@@ -265,7 +266,8 @@ Supabase project from pausing.
     frame. That clears Instagram's bars and Google's own safe-zone overlay for vertical video on YouTube
     (288 px top, 672 bottom, 48 left, 192 right;
     https://services.google.com/fh/files/misc/universalsafezones-youtube.pdf; it is published for ads, the
-    strictest figures Google gives). Only the thin progress bar sits above it. Nothing in the frames names
+    strictest figures Google gives). Only the thin progress bar sits above it, and a word's pop is held inside the same column (a word that
+    ends its line lands with less of it). Nothing in the frames names
     a platform: the end card says "Follow Beyond Known" (`REEL_END_LINE` changes it) and, with the funnel,
     "Daily brief + every source on Telegram" without "link in bio". A reel is never longer than 59 s,
     whatever `REEL_MAX_SECONDS` says. Uploading to YouTube is not built: it needs your Google OAuth client.
@@ -283,7 +285,7 @@ Supabase project from pausing.
   `PEXELS_API_KEY` is set, Pexels. Searched with the draft's `video_queries` and `image_queries`; kept when
   portrait or croppable to 9:16, 3 s or longer (15 s or shorter is preferred), no people, faces, logos,
   brands, watermarks or on-screen text by their tags; the AI judge then looks at one thumbnail frame per
-  clip (one extra AI request, up to 10 thumbnails under a narration) and fewer than two fitting clips means none. Clips are downloaded (never
+  clip (one extra AI request; under a narration up to 12 thumbnails, the two best clips of each sentence's search) and fewer than two fitting clips means none. Clips are downloaded (never
   hotlinked) to a temporary folder outside `output/` (45 MB per clip, 110 MB per reel, https, hosts
   `pixabay.com`/`pexels.com` and their subdomains only, redirects checked, timeouts), pre-scaled once into
   one graded, darkened background video cut on the reel's own cuts, and deleted. They are used only inside

@@ -95,9 +95,10 @@ def meta(r, how):
             'landing': credits.link(r.get('foreign_landing_url'), credits.LANDING_HOSTS), 'query': r.get('_query', ''), 'chosen_by': how, 'seconds': r.get('seconds') or 0}
 
 
-def candidates(queries, topic, keep=8, limit=4):
+def candidates(queries, topic, keep=8, limit=4, each=None):
     """Search each query (the first `limit`), drop what a reel cannot use and rank the rest: story match
-    first, then portrait shape, sharpness and a short clip (less to download, made to loop)."""
+    first, then portrait shape, sharpness and a short clip (less to download, made to loop). With `each`,
+    no search contributes more than that many clips, so one well-stocked search cannot crowd out the rest."""
     want = images.words(topic + ' ' + ' '.join(queries)); seen, out = set(), []
     for q in [q for q in queries if q][:limit]:
         results = []
@@ -114,6 +115,8 @@ def candidates(queries, topic, keep=8, limit=4):
             score = 3 * overlap + 2 * (r['height'] > r['width']) + (2 if cover >= 1 else cover) + (secs <= BEST_SECONDS)
             out.append(dict(r, _query=q, _overlap=overlap, _score=score))
     out.sort(key=lambda r: -r['_score'])
+    if each:
+        seen = {}; out = [r for r in out if seen.setdefault(r['_query'], []).append(r) or len(seen[r['_query']]) <= each]
     return out[:keep]
 
 
@@ -170,8 +173,8 @@ def choose(queries, topic, folder, judge=None, count=3, shots=None):
     if isinstance(queries, str): queries = [queries]
     queries = [images.plain(q)[:60] for q in queries if isinstance(q, str) and q.strip()]
     if not queries: return []
-    wide = bool(shots); look = 10 if wide else 6
-    cands = candidates(queries, topic, 12, MAX_SHOTS + 1) if wide else candidates(queries, topic)
+    wide = bool(shots); look = 12 if wide else 6  # per sentence: the two best clips of each search, so every sentence has a candidate in front of the judge
+    cands = candidates(queries, topic, look, MAX_SHOTS + 1, each=2) if wide else candidates(queries, topic)
     if len(cands) < 2:
         LOG.info('Fewer than two usable stock clips for %s (after the people/logo/size/length filters); the reel uses the still photo', queries); return []
     how, order = 'keywords', [c for c in cands if c['_overlap'] >= 2]

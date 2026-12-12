@@ -502,8 +502,10 @@ class StudioTests(unittest.TestCase):
             self.assertEqual(v.gemini_script('It is **in it**. The **US** won. **GPT-5** lost again.'),'It is in it. The US won. <short pause> GPT-5 lost again.')  # short words, names and acronyms are never spelled out
             with patch.object(v.requests,'post',return_value=R(429,{'error':{'status':'RESOURCE_EXHAUSTED'}})) as post:  # quota: each model once, no retry, then the next engine
                 with self.assertRaises(RuntimeError) as e: v.gemini(self.VO,out)
-                self.assertIn('429',str(e.exception));self.assertEqual([c.kwargs['json']['model'] for c in post.call_args_list],v.GEMINI_TTS)
+                self.assertIn('429',str(e.exception));self.assertIn('RESOURCE_EXHAUSTED',str(e.exception));self.assertEqual([c.kwargs['json']['model'] for c in post.call_args_list],v.GEMINI_TTS)
             with patch.object(v.requests,'post',side_effect=[R(429),good]) as post: self.assertEqual(v.gemini(self.VO,out)[2],'Gemini Puck');self.assertEqual(post.call_count,2)  # the lite model has its own quota
+            with patch.object(v.requests,'post',return_value=R(400,{'error':{'status':'INVALID_ARGUMENT','message':'Unknown name "speech_config" for key k-secret-123 '+'x'*300}})), self.assertRaises(RuntimeError) as e: v.gemini(self.VO,out)
+            self.assertIn('HTTP 400: INVALID_ARGUMENT Unknown name',str(e.exception));self.assertNotIn('k-secret-123',str(e.exception));self.assertLess(len(str(e.exception)),200)  # a wrong request says why in the log, without the key
             with patch.object(v.requests,'post',return_value=blocked), self.assertRaises(RuntimeError) as e: v.gemini(self.VO,out)
             self.assertIn('no audio',str(e.exception))
             with patch.object(v.requests,'post',side_effect=v.requests.Timeout('slow')), self.assertRaises(RuntimeError) as e: v.gemini(self.VO,out)
@@ -609,6 +611,19 @@ class StudioTests(unittest.TestCase):
         f=main.footage;found=[{'url':f'u{i}','_query':q} for i,q in enumerate(['robots','robots','circuit board','ocean','server lights'])]
         picked=f.by_shot(found,['robots','circuit board','robots','nothing here','server lights'])
         self.assertEqual([(r['url'],r.get('_shot')) for r in picked],[('u0',[0,2]),('u2',[1]),('u4',[4]),('u1',None),('u3',None)])
+        # end to end: six searches, one of them with far more (and better-matching) clips than the others; every sentence still gets its own clip
+        asked=['factory robots','circuit board','control room','water plant','server lights','night city'];stock={q:2 for q in asked};stock['factory robots']=15
+        def search(q,page_size=20): return [{'url':f"https://cdn.pixabay.com/video/{q.replace(' ','-')}-{i}.mp4",'width':1080,'height':1920,'size':5_000_000,'seconds':8,'thumbnail':'','title':q+(' factory malware' if q=='factory robots' else ''),'creator':f'C {q}',
+                                             'foreign_landing_url':'https://pixabay.com/videos/id-1/','source':'pixabay','license':'pixabay','tags':[]} for i in range(stock.get(q,0))]
+        seen=[]
+        def judge(cands): seen.append([c['_query'] for c in cands]);return list(range(len(cands)))
+        def dl(url,path,budget=0): Path(path).write_bytes(b'x');return 1000
+        with tempfile.TemporaryDirectory() as t, patch.object(f,'pixabay_videos',side_effect=search), patch.object(f,'pexels_videos',return_value=[]), patch.object(f,'download',side_effect=dl), patch.object(f,'probe',return_value=(8.0,1080,1920)):
+            got=f.choose(asked+['photo fallback'],'Factory malware',t,judge=judge,count=f.MAX_SHOTS,shots=asked)
+            self.assertEqual({q:seen[0].count(q) for q in asked},{q:2 for q in asked})  # the judge sees two clips of every sentence's search, not twelve factory robots
+            self.assertEqual(len(got),6);self.assertEqual([c['shot'] for c in got],[[0],[1],[2],[3],[4],[5]]);self.assertEqual([c['query'] for c in got],asked)
+            self.assertEqual(d.shots(dict(p),got)[0],0)
+            plain=f.choose(asked,'Factory malware',t,judge=judge,count=3);self.assertEqual(len(plain),3);self.assertTrue(all('shot' not in c for c in plain))  # without a narration: as before
     def test_stock_clips_are_filtered_ranked_and_fall_back_to_the_photo(self):
         f=main.footage
         def hit(i,tags,w=1080,h=1920,secs=8,user='Ann',size=9_000_000):

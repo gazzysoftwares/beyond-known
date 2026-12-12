@@ -742,6 +742,19 @@ class CaptionPopTests(unittest.TestCase):
         bx, _, w, _ = main.design.pop_box(200, 80, 500, 300, 1.1, centred=True)
         self.assertAlmostEqual(bx + w / 2, 600, delta=1)  # the hook settles around its centre
 
+    def test_a_pop_never_leaves_the_safe_column(self):
+        d = main.design; right = d.M + d.REEL_TEXT_W
+        bx, by, w, h = d.pop_box(300, 100, right - 310, 300, 1.14, centred=False)  # a word that ends its line: no room to grow
+        self.assertEqual(bx, right - 310); self.assertLessEqual(bx + w, right)
+        bx, by, w, h = d.pop_box(340, 100, right - 320, 300, 1.14, centred=False, ink=(10, 10, 310, 90))  # the letters count, not the shadow around them
+        self.assertLessEqual(bx + 310 * w / 340, right + 1); self.assertGreater(w, 340)
+        bx, by, w, h = d.pop_box(200, 80, 300, 300, 1.14, centred=False); self.assertEqual(w, 228)  # room enough: the full slam
+        bx, by, w, h = d.pop_box(800, 400, d.M, 300, 1.1, centred=True)  # a wide hook settles from as far out as the column allows
+        self.assertGreaterEqual(bx, d.POP_L - 1); self.assertLessEqual(bx + w, right + 1); self.assertGreater(w, 800)
+        bx, by, w, h = d.pop_box(300, 200, 100, d.POP_BOTTOM - 205, 1.14, centred=False)  # at the bottom: pushed up, not into the caption
+        self.assertLessEqual(by + h, d.POP_BOTTOM + 1); self.assertEqual(w, 342)
+        for z in (0.97, 1.0): self.assertEqual(d.pop_box(300, 100, right - 300, 300, z, centred=False)[2], round(300 * z))  # the dip and the rest are untouched
+
 
 class CreditSanitisingTests(unittest.TestCase):
     def test_third_party_metadata_cannot_inject_mentions_tags_or_links(self):
