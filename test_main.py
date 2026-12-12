@@ -89,7 +89,15 @@ class Tests(unittest.TestCase):
             im=d._reel_layer({'category':'Space & Astronomy'},k,4,text)
             box=im.crop((0,d.REEL_TOP+80,d.W,d.H_REEL)).getbbox()  # below the progress bar, chip and handle
             self.assertLessEqual(box[3]+d.REEL_TOP+80,d.REEL_SAFE_BOTTOM+24,text)  # above Instagram's caption
-            self.assertLessEqual(box[2],d.M+d.REEL_TEXT_W+24,text)  # clear of the like/share column (+ soft shadow blur)
+            ink=im.getchannel('A').point(lambda a:255 if a>200 else 0).getbbox()  # the letters and markers themselves, without the soft shadow's fading edge
+            self.assertLessEqual(ink[2],d.M+d.REEL_TEXT_W+4,text);self.assertGreaterEqual(ink[0],d.M-4,text)  # clear of the like/share column
+        # one master for Instagram Reels and YouTube Shorts: Google's vertical overlay keeps 288 px (top), 672 (bottom), 48 (left) and 192 (right) clear
+        self.assertGreaterEqual(d.REEL_TOP,288);self.assertLessEqual(d.M+d.REEL_TEXT_W,d.W-192);self.assertLessEqual(d.REEL_SAFE_BOTTOM,d.H_REEL-672);self.assertGreaterEqual(d.M,48)
+        hud=d._reel_hud({'category':'Space & Astronomy'},0,1).getchannel('A').point(lambda a:255 if a>60 else 0).getbbox()
+        self.assertLessEqual(hud[2],d.M+d.REEL_TEXT_W+2)  # the handle and the progress bar end with the text column
+        self.assertNotIn('BIO',d.REEL_FUNNEL_TEXT.upper());self.assertNotIn('INSTAGRAM',(d.END_TEXT+d.end_line()+d.REEL_FUNNEL_TEXT).upper());self.assertNotIn('@',d.end_line())  # nothing in the frames names one platform
+        with patch.dict('os.environ',{'REEL_END_LINE':'Subscribe for tomorrow'}): self.assertEqual(d.end_line(),'SUBSCRIBE FOR TOMORROW')
+        with patch.dict('os.environ',{'REEL_MAX_SECONDS':'300'}): self.assertLess(d.max_seconds(),60)  # always a valid Short
     def test_long_photo_credit_fits_beside_the_chip(self):
         d=main.design; im=main.Image.new('RGB',(d.W,d.H_POST)); dr=main.ImageDraw.Draw(im)
         f,t=d.fit_line(dr,'Image: '+'Very Long Photographer Name / Agency '*4,500,'mono',22,16)
@@ -377,7 +385,7 @@ class StudioTests(unittest.TestCase):
         calls=[]
         def broken(text,out): calls.append('gemini');raise RuntimeError('HTTP 429')
         def hosted(text,out): calls.append('kokoro');self.tone(out,0.6,21.0,[(2.0,2.4),(6.0,6.4),(11.0,11.4),(15.0,15.4),(17.0,17.4)]);return out,None,'Stand-in'
-        with tempfile.TemporaryDirectory() as d, patch.dict('os.environ',{'VOICEOVER':'gemini','GEMINI_API_KEY':'k'}):
+        with tempfile.TemporaryDirectory() as d, patch.dict('os.environ',{'VOICEOVER':'gemini','GEMINI_API_KEY':'k'}), patch.object(v,'align',side_effect=ImportError('no aligner here')):
             with patch.dict(v.ENGINES,{'gemini':broken,'kokoro':hosted}):
                 got=v.synth(self.VO,Path(d));self.assertEqual(calls,['gemini','kokoro'])  # the first engine fails, the next one narrates
                 self.assertEqual((got['engine'],got['timing'],len(got['words'])),('kokoro','estimated',v.word_count(self.VO)))
@@ -463,6 +471,144 @@ class StudioTests(unittest.TestCase):
             with patch.object(main.music,'mix_voice',side_effect=RuntimeError('ffmpeg')):  # the voice cannot be mixed: music only, and no AI-voice claim
                 q=dict(p);v2=main.render(q,t/'out2','reel',None);main.add_music(q,v2[0],t/'out2',False,None,t/'voice.wav')
                 self.assertTrue(main.has_audio(v2[0]));self.assertNotIn('voice',q);self.assertNotIn('clips',q)
+    def test_gemini_tts_follows_the_documented_request_and_falls_back(self):
+        import base64,io,wave
+        v=main.voice;buf=io.BytesIO()
+        with wave.open(buf,'wb') as w: w.setnchannels(1);w.setsampwidth(2);w.setframerate(24000);w.writeframes(b'\x01\x00'*2400)
+        audio=base64.b64encode(buf.getvalue()).decode()
+        class R:
+            def __init__(s,code,body=None): s.status_code=code;s.ok=code<400;s.body=body
+            def json(s):
+                if s.body is None: raise ValueError('no json')
+                return s.body
+        good=R(200,{'steps':[{'type':'model_output','content':[{'type':'audio','mime_type':'audio/wav','data':audio}]}]})
+        blocked=R(200,{'steps':[{'type':'model_output','content':[]}]})  # a refused script: a reply without audio
+        env={'VOICEOVER':'gemini','GEMINI_API_KEY':'k-secret-123','VOICE_GEMINI_NAME':'','GEMINI_VOICE':'','GEMINI_TTS_MODEL':'','VOICE_GEMINI_STYLE':''}
+        with tempfile.TemporaryDirectory() as d, patch.dict('os.environ',env):
+            out=Path(d)/'g.wav'
+            with patch.object(v.requests,'post',return_value=good) as post:
+                self.assertEqual(v.gemini(self.VO,out),(out,None,'Gemini Puck'));self.assertEqual(out.read_bytes()[:4],b'RIFF')
+                self.assertEqual(post.call_count,1);url=post.call_args.args[0];kw=post.call_args.kwargs;body=kw['json']
+                self.assertEqual(url,'https://generativelanguage.googleapis.com/v1beta/interactions');self.assertEqual(kw['headers'],{'x-goog-api-key':'k-secret-123'})
+                self.assertNotIn('k-secret-123',url+main.json.dumps(body));self.assertEqual(kw['timeout'],(10,60))  # the key travels in the header only
+                self.assertEqual(body['model'],'gemini-3.8-flash-tts');self.assertEqual(body['response_format'],{'type':'audio'});self.assertEqual(body['generation_config'],{'speech_config':[{'voice':'Puck'}]})
+                part=body['input'][0]['content'][0];self.assertEqual((body['input'][0]['type'],part['type']),('user_input','text'))
+                self.assertEqual(part['annotations'],[{'type':'speech_metadata','style':v.GEMINI_STYLE}]);self.assertLess(len(v.GEMINI_STYLE),400);self.assertNotIn('no pauses',v.GEMINI_STYLE)
+                said=part['text'];self.assertNotIn('**',said);self.assertEqual(said.count('<short pause>'),1);self.assertIn('<short pause> Scans show',said)  # a beat before the last sentence
+                self.assertIn('factory CONTROLLERS.',said);self.assertIn('2,000 CONTROLLERS',said);self.assertIn('STILL run',said)  # the key word of each highlighted phrase is stressed
+                self.assertEqual(said.replace('<short pause> ','').lower(),v.plain(self.VO).lower())  # nothing but the checked script is spoken
+                with patch.dict('os.environ',{'VOICE_GEMINI_NAME':'Charon'}): self.assertEqual(v.gemini(self.VO,out)[2],'Gemini Charon')
+                with patch.dict('os.environ',{'VOICE_GEMINI_NAME':'Puck"; drop'}), self.assertRaises(ValueError): v.gemini(self.VO,out)
+            self.assertEqual(v.gemini_script('It is **in it**. The **US** won. **GPT-5** lost again.'),'It is in it. The US won. <short pause> GPT-5 lost again.')  # short words, names and acronyms are never spelled out
+            with patch.object(v.requests,'post',return_value=R(429,{'error':{'status':'RESOURCE_EXHAUSTED'}})) as post:  # quota: each model once, no retry, then the next engine
+                with self.assertRaises(RuntimeError) as e: v.gemini(self.VO,out)
+                self.assertIn('429',str(e.exception));self.assertEqual([c.kwargs['json']['model'] for c in post.call_args_list],v.GEMINI_TTS)
+            with patch.object(v.requests,'post',side_effect=[R(429),good]) as post: self.assertEqual(v.gemini(self.VO,out)[2],'Gemini Puck');self.assertEqual(post.call_count,2)  # the lite model has its own quota
+            with patch.object(v.requests,'post',return_value=blocked), self.assertRaises(RuntimeError) as e: v.gemini(self.VO,out)
+            self.assertIn('no audio',str(e.exception))
+            with patch.object(v.requests,'post',side_effect=v.requests.Timeout('slow')), self.assertRaises(RuntimeError) as e: v.gemini(self.VO,out)
+            self.assertIn('Timeout',str(e.exception))
+            def local(text,path): self.tone(path,0.0,21.0,[(2.0,2.4),(6.0,6.4),(11.0,11.4),(15.0,15.4),(17.0,17.4)]);return path,None,'Kokoro stand-in'
+            for reply in (R(429),blocked,v.requests.Timeout('slow')):  # quota, refusal, timeout: Kokoro narrates, and the key is in no log line
+                side={'side_effect':reply} if isinstance(reply,Exception) else {'return_value':reply}
+                with patch.object(v.requests,'post',**side), patch.dict(v.ENGINES,{'kokoro':local}), patch.object(v,'align',side_effect=ImportError('x')), self.assertLogs('beyond-known','INFO') as logs:
+                    got=v.synth(self.VO,Path(d));self.assertEqual(got['engine'],'kokoro');self.assertNotIn('k-secret-123',' '.join(logs.output))
+            with patch.dict('os.environ',{'VOICEOVER':'auto'}), patch.object(v.requests,'post') as post, patch.dict(v.ENGINES,{'kokoro':local}), patch.object(v,'align',side_effect=ImportError('x')):
+                v.synth(self.VO,Path(d));post.assert_not_called()  # without VOICEOVER=gemini nothing hosted is ever called
+    def test_alignment_maps_what_was_heard_to_the_script(self):
+        v=main.voice
+        toks=['TurnTag','hit','2,000','controllers','in','6','countries.','It’s','still','there.']
+        heard=[(0.0,0.3,' Turn'),(0.3,0.6,' tag'),(0.6,0.8,' hit'),(0.8,1.1,' two'),(1.1,1.5,' thousand'),(1.5,2.0,' controllers'),(2.0,2.1,' in'),(2.4,2.9,' countries.'),(3.4,3.6," It's"),(3.6,3.9,' still'),(3.9,4.3,' there.')]
+        times,share=v.match(toks,heard)
+        self.assertEqual(times[0],(0.0,0.6));self.assertEqual(times[1],(0.6,0.8));self.assertEqual(times[2],(0.8,1.5));self.assertEqual(times[3],(1.5,2.0))  # a name heard in two parts, a number heard as words
+        self.assertTrue(2.1<=times[5][0]<times[5][1]<=2.4);self.assertEqual(times[6],(2.4,2.9));self.assertEqual(times[7],(3.4,3.6))  # the word that was not heard takes the gap; "It’s" matches "It's"
+        self.assertEqual(len(times),len(toks));self.assertEqual([a for a,_ in times],sorted(a for a,_ in times));self.assertGreaterEqual(share,0.9)
+        self.assertLess(v.match(toks,[(i*0.3,i*0.3+0.2,w) for i,w in enumerate('the weather will be fine tomorrow says the forecast'.split())])[1],v.ALIGN_MIN)  # other words: not this script
+        self.assertEqual(v.match(toks,[]),(None,0.0));self.assertEqual(v.say(2000),['two','thousand']);self.assertEqual(v.say(46),['forty','six'])
+        # pauses found in the audio pin the sentence starts: the aligner put "It’s" 0.3 s late, the pause says where it really starts
+        pinned=v.pin([(0.0,0.5),(0.5,1.0),(1.9,2.2),(2.2,2.6)],['Scans','ran.','It’s','there.'],[(1.02,1.6)],3.0)
+        self.assertEqual(pinned[2][0],1.6);self.assertEqual(pinned[1],(0.5,1.02));self.assertEqual(pinned[3][0],2.2)
+        self.assertEqual(v.pin([(0.5,0.4),(0.3,9.0)],['a','b'],[],2.0),[(0.5,0.52),(0.5,2.0)])  # in order, inside the audio, never empty
+        with tempfile.TemporaryDirectory() as d:
+            self.tone(Path(d)/'a.wav',0.0,3.0)
+            with patch.object(v,'force',return_value=([(i*0.3,i*0.3+0.2) for i in range(len(toks))],0.11)), self.assertRaises(v.Mismatch): v.align(Path(d)/'a.wav',toks)  # the audio says something else: refused
+            with patch.object(v,'force',return_value=([(i*0.3,i*0.3+0.2) for i in range(len(toks))],0.9)): self.assertEqual(len(v.align(Path(d)/'a.wav',toks)[0]),len(toks))
+            n=v.word_count(self.VO)
+            def hosted(text,out): self.tone(out,0.0,21.0);return out,None,'Hosted'
+            with patch.dict(v.ENGINES,{'gemini':hosted}), patch.object(v,'align',return_value=([(round(i*0.3,3),round(i*0.3+0.25,3)) for i in range(n)],0.93)):
+                got=v.synth(self.VO,Path(d),order=['gemini']);self.assertEqual((got['timing'],len(got['words'])),('aligned',n))
+                p=dict(self.P,voiceover=self.VO,reel_voice={'seconds':got['seconds'],'words':got['words'],'timing':got['timing']})
+                self.assertTrue(any(len(g['hits'])>1 for g in main.design.pages(p)[1:]));self.assertTrue(main.design.lit(p))  # aligned audio is captioned word by word, like the engine's own times
+            with patch.dict(v.ENGINES,{'gemini':hosted}), patch.object(v,'align',side_effect=v.Mismatch('the audio does not match the script')): self.assertIsNone(v.synth(self.VO,Path(d),order=['gemini']))  # a voice that said something else is never used
+            with patch.dict(v.ENGINES,{'gemini':hosted}), patch.object(v,'align',side_effect=ValueError('model.bin: checksum mismatch')): self.assertEqual(v.synth(self.VO,Path(d),order=['gemini'])['timing'],'estimated')  # a broken aligner costs precision, not the voice
+    def test_kokoro_reads_like_a_narrator_not_in_one_flat_run(self):
+        v=main.voice;plan=v.prosody(self.VO,1.15);toks=v.tokens(self.VO)
+        self.assertEqual(len(plan),6);self.assertEqual([x['words'] for x in plan],v.sentence_spans(toks));self.assertEqual(' '.join(x['text'] for x in plan),v.plain(self.VO))
+        speeds=[x['speed'] for x in plan];self.assertEqual(max(speeds),speeds[0]);self.assertEqual(min(speeds),speeds[-1])  # the hook is the fastest sentence, the reveal the slowest
+        self.assertAlmostEqual(sum(x['speed']*(x['words'][1]-x['words'][0]) for x in plan)/len(toks),1.15,delta=0.01)  # the pace asked for, on average
+        self.assertTrue(all(abs(a['speed']-b['speed'])>0.01 or abs(a['pitch']-b['pitch'])>0.01 for a,b in zip(plan,plan[1:])))  # no two neighbours read alike
+        self.assertGreaterEqual(len({x['pitch'] for x in plan}),4);self.assertTrue(all(0.95<=x['pitch']<=1.05 for x in plan));self.assertEqual(plan[0]['pitch'],max(x['pitch'] for x in plan))
+        pauses=[x['pause'] for x in plan];self.assertEqual(pauses[-1],0.0);self.assertTrue(all(q>=0.15 for q in pauses[:-1]));self.assertEqual(max(pauses),pauses[-2]);self.assertGreater(pauses[-2],2*pauses[1])  # real pauses, the longest before the last sentence
+        plain=v.prosody('The probe went quiet. Engineers sent one more command to a backup radio that had slept for decades. It **answered them**. Nobody expected that.')
+        self.assertLess(plain[2]['speed'],plain[1]['speed'])  # a short sentence with a highlighted phrase is slower than a long plain one
+        self.assertGreater(v.prosody('It is gone. Why did it go? Nobody knows that. We wait.')[1]['pause'],v.PAUSE)  # a question is left hanging a little longer
+        self.assertEqual(len(v.prosody('One sentence only')),1);self.assertEqual(v.prosody('One sentence only')[0]['pause'],0.0)
+    def test_narrated_reel_edit_stat_cards_active_word_sfx_and_shots(self):
+        d=main.design;p=dict(self.voiced(),reel_sync={'period':0.4686});v=p['reel_voice'];pages=d.pages(p);plan=d.plan(p);per=d.period(p)
+        # the active word: lit from the frame it is spoken until the next word lands, one stretch of a page at a time
+        lit=d.lit(p);self.assertEqual(len(lit),sum(len(g['hits']) for g in pages[1:]))
+        for n,g in enumerate(pages[1:],1):
+            mine=[x for x in lit if x[2]==n];self.assertEqual([(a,b) for *_,a,b in mine],[(a,b) for _,a,b in g['hits']])
+            for (on,off,*_),(t,a,b) in zip(mine,g['hits']): self.assertEqual(on,round(t*d.FPS));self.assertGreater(off,on)
+            for x,y in zip(mine,mine[1:]): self.assertEqual(x[1],y[0])  # the highlight moves on exactly when the next word lands
+            self.assertLessEqual(mine[-1][1],max(mine[-1][0]+len(d.SLAM),round((g['ends'][-1]+d.ACTIVE_HOLD)*d.FPS)))
+            if n+1<len(pages): self.assertLessEqual(mine[-1][1],max(mine[-1][0]+len(d.SLAM),round(pages[n+1]['start']*d.FPS)))
+        self.assertEqual(d.lit(dict(p,reel_voice=dict(v,timing='estimated'))),[]);self.assertEqual(d.lit(self.P),[])
+        frames=list(d.frames(p));on,off,n,a,b=next(x for x in lit if not d.tokens(pages[x[2]]['text'])[x[3]][1] and not pages[x[2]]['stat'] and x[1]-x[0]>4)
+        def limey(im): px=im.tobytes();return sum(1 for i in range(0,len(px),4) if px[i+3]>200 and px[i+1]>200 and px[i+2]<140 and px[i]>150)
+        layer=main.Image.new('RGBA',(d.W,d.H_REEL),(0,0,0,0));d._reel_text(layer,pages[n]['text'],1,(a,b));box=layer.getchannel('A').point(lambda x:255 if x>200 else 0).getbbox();box=(box[0],box[1]-d.OV_TOP,box[2],box[3]-d.OV_TOP)
+        self.assertGreater(limey(frames[off-1].crop(box)),50);self.assertEqual(limey(frames[off+1].crop(box)),0)  # lime while it is spoken, ivory once the next word has landed
+        # a spoken number gets a stat card: the figure alone on the first hit, then what it counts
+        stats=[g for g in pages if g['stat']];self.assertEqual(len(stats),1);self.assertEqual([w for w,_ in d.tokens(stats[0]['text'])],['2,000','controllers']);self.assertEqual(stats[0]['hits'][0][1:],(0,1))
+        self.assertEqual(d._count_up('2,000')[-1],'2,000');self.assertEqual(len(d._count_up('2,000')),7);self.assertEqual(d._count_up('6'),['6']);self.assertEqual(d._count_up('$4.5'),['$4.5'])  # it counts up, and always ends on the figure that was said
+        ups=[int(x.replace(',','')) for x in d._count_up('2,000')];self.assertEqual(ups,sorted(ups))
+        card=main.Image.new('RGBA',(d.W,d.H_REEL),(0,0,0,0));d._stat_text(card,stats[0]);ink=card.getchannel('A').point(lambda x:255 if x>200 else 0).getbbox()
+        self.assertTrue(d.M-4<=ink[0] and ink[2]<=d.M+d.REEL_TEXT_W+4 and d.REEL_TEXT_TOP-4<=ink[1] and ink[3]<=d.REEL_SAFE_BOTTOM)  # inside the same safe zone
+        words=[[w,i*0.4,i*0.4+0.3,False] for i,w in enumerate('Launch slipped again. It moved to 2027 for Artemis 3 crews. About 40 percent of parts failed tests. Only 5 passed.'.split())]
+        years=d.pages(dict(self.P,reel_voice={'seconds':9.0,'words':words}));self.assertEqual([d.tokens(g['text'])[0][0] for g in years if g['stat']],['40'])  # a year or a name's number is no statistic; a figure with nothing after it is no card
+        self.assertEqual(next(g for g in years if g['stat'])['stat'],2)  # "40 percent" is one figure
+        # sound effects at decision points only, each tied to a cut, a card or the reveal
+        cues=d.sfx_cues(p);kinds=[k for _,k in cues];cuts=[s['frame']/d.FPS for s in plan];starts=d.sentence_starts(p)
+        self.assertEqual(cues[0],(0.0,'impact'));self.assertEqual(kinds.count('impact'),1);self.assertEqual(kinds.count('riser'),1);self.assertEqual(kinds.count('hit'),len(stats))
+        self.assertEqual(cues[-1],(round(plan[-1]['frame']/d.FPS,3),'whoosh'));self.assertIn((starts[-1],'riser'),cues);self.assertIn((round(stats[0]['start'],3),'hit'),cues)
+        whoosh=[t for t,k in cues if k=='whoosh'];self.assertTrue(all(any(abs(t-c)<1e-3 for c in cuts[1:]) for t in whoosh))  # a whoosh is always on a cut
+        self.assertTrue(all(any(abs(t-x)<=per/2+0.13 for x in starts[1:]) for t in whoosh[:-1]));self.assertTrue(all(b-a>=2.0 for a,b in zip(whoosh,whoosh[1:])))  # ...one that opens a sentence, never a flurry
+        self.assertLess(len(whoosh),len(cuts)-1);self.assertEqual(d.sfx_cues(self.P),[])  # not every cut gets one; a reel without a voice has none
+        fx=main.sfx;spots=fx.place(cues,d.reel_seconds(p));self.assertEqual(len(spots),len(cues))
+        self.assertEqual(dict((k,st) for st,k in spots)['riser'],round((starts[-1]-fx.LEAD['riser'])*fx.RATE))  # the riser ends on the reveal; a whoosh peaks on its cut
+        self.assertEqual(fx.place([(0.05,'whoosh'),(99.0,'impact'),(1.0,'laser')],10.0),[])
+        with tempfile.TemporaryDirectory() as t:
+            import wave,array
+            out=fx.build([(0.0,'impact'),(1.0,'whoosh'),(2.5,'riser'),(1.6,'hit')],3.0,Path(t)/'fx.wav')
+            with wave.open(str(out)) as w: self.assertEqual((w.getframerate(),w.getnchannels(),w.getnframes()),(fx.RATE,1,3*fx.RATE));a=array.array('h',w.readframes(w.getnframes()))
+            peak=lambda t0,t1:max(abs(x) for x in a[int(t0*fx.RATE):int(t1*fx.RATE)])/32767
+            self.assertAlmostEqual(peak(0,0.5),fx.LEVEL['impact'],delta=0.03);self.assertAlmostEqual(peak(0.9,1.1),fx.LEVEL['whoosh'],delta=0.03);self.assertEqual(peak(0.6,0.8),0.0)  # silent between the cues
+            self.assertLess(max(fx.LEVEL.values()),0.5);self.assertEqual(out.read_bytes(),fx.build([(0.0,'impact'),(1.0,'whoosh'),(2.5,'riser'),(1.6,'hit')],3.0,Path(t)/'fx2.wav').read_bytes())  # under the voice, and the same every time
+            self.assertIsNone(fx.build([],3.0,Path(t)/'none.wav'))
+            with patch.dict('os.environ',{'REEL_SFX':'off'}): self.assertFalse(fx.enabled())
+        # camera: punch-ins on key words, away from the cuts; the end card returns to the opening shot
+        punch=d.punches(p);self.assertTrue(punch);self.assertTrue(all(abs(t-c)>=0.45 for t in punch for c in cuts));self.assertTrue(all(b-a>=1.2 for a,b in zip(punch,punch[1:])))
+        zoom,pan,_=d._camera(p);self.assertTrue(zoom.startswith(f'min({d.ZOOM_MAX},'));self.assertEqual(zoom.count('gte(t,'),len(punch));self.assertEqual(d.punches(self.P),[])
+        self.assertTrue(all(d.CUT_MIN-per<=s['beats']*per<=d.CUT_MAX+per for s in plan[:-1]));self.assertLessEqual(d.CUT_MAX,3.0)  # something changes every 1.5-3 s
+        # footage follows the narration: a sentence's own clip plays while it is spoken
+        clips=[{'shot':[0]},{'shot':[1]},{'shot':[2]},{'shot':[4,5]}];order=d.shots(p,clips);self.assertEqual(len(order),len(plan));self.assertEqual(order[0],0);self.assertEqual(order[-1],order[0])
+        for k,s in enumerate(plan[:-1]):
+            sent=max(i for i,x in enumerate(starts) if x<=s['frame']/d.FPS+0.25)
+            if sent!=3: self.assertIn(sent,clips[order[k]]['shot'],k)
+        self.assertEqual(d.shots(p,[{},{},{}]),[k%3 for k in range(len(plan))]);self.assertEqual(d.shots(self.P,clips),[k%4 for k in range(len(d.plan(self.P)))])  # untagged clips and voiceless reels: in turn, as before
+        f=main.footage;found=[{'url':f'u{i}','_query':q} for i,q in enumerate(['robots','robots','circuit board','ocean','server lights'])]
+        picked=f.by_shot(found,['robots','circuit board','robots','nothing here','server lights'])
+        self.assertEqual([(r['url'],r.get('_shot')) for r in picked],[('u0',[0,2]),('u2',[1]),('u4',[4]),('u1',None),('u3',None)])
     def test_stock_clips_are_filtered_ranked_and_fall_back_to_the_photo(self):
         f=main.footage
         def hit(i,tags,w=1080,h=1920,secs=8,user='Ann',size=9_000_000):
@@ -551,14 +697,16 @@ class StudioTests(unittest.TestCase):
             self.assertLess(main.voice.onset(t/'o.mp4'),main.voice.ONSET_MAX)  # sound from the first frame
     def test_cloud_checkout_includes_every_module_and_font(self):
         root=Path(main.__file__).parent;listed=(root/'.github/workflows/daily.yml').read_text(encoding='utf-8')
-        for mod in ('main','store','media','review','images','music','credits','design','hashtags','voice','footage'): self.assertIn(f'\n            {mod}.py\n',listed.replace('\r',''),mod)
+        for mod in ('main','store','media','review','images','music','credits','design','hashtags','voice','footage','sfx'): self.assertIn(f'\n            {mod}.py\n',listed.replace('\r',''),mod)
         self.assertIn('fonts/',listed);self.assertTrue((root/'fonts/Anton-Regular.ttf').exists() and (root/'fonts/Anton-OFL.txt').exists())
         self.assertEqual(Path(main.design.font(40,'display').path).name,'Anton-Regular.ttf')
     def test_workflow_passes_the_voice_and_footage_settings(self):
         root=Path(main.__file__).parent;listed=(root/'.github/workflows/daily.yml').read_text(encoding='utf-8').replace('\r','');example=(root/'.env.example').read_text(encoding='utf-8').replace('\r','')
-        for var in ('VOICEOVER','VOICE_NAME','VOICE_SPEED','REEL_VIDEO','REEL_MAX_SECONDS','IG_AI_LABEL'):
+        for var in ('VOICEOVER','VOICE_NAME','VOICE_SPEED','VOICE_GEMINI_NAME','GEMINI_TTS_MODEL','REEL_SFX','REEL_END_LINE','REEL_VIDEO','REEL_MAX_SECONDS','IG_AI_LABEL'):
             self.assertIn(f'{var}: ${{{{ vars.{var} }}}}',listed,var);self.assertIn(f'\n{var}=',example,var)
         self.assertIn('PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}',listed);self.assertIn('\nPEXELS_API_KEY=',example)
         self.assertIn('requirements-voice.txt',listed);self.assertIn('VOICE_MODEL_DIR',listed);self.assertRegex(listed,r'uses: actions/cache@[0-9a-f]{40}')
+        self.assertIn('requirements-align.txt',listed);self.assertIn('VOICE_ALIGN_DIR',listed);self.assertIn("vars.VOICEOVER == 'gemini'",listed)  # the aligner is installed only for the engine that needs it
+        self.assertIn('faster-whisper',(root/'requirements-align.txt').read_text(encoding='utf-8'));self.assertIn(main.voice.WHISPER_BASE.rstrip('/').rsplit('/',1)[-1][:8],listed)  # the cache key names the pinned revision
         self.assertTrue((root/'requirements-voice.txt').exists());self.assertNotIn('kokoro',(root/'requirements.txt').read_text(encoding='utf-8'))  # the voice engine is an extra: a failed install never stops the day
 if __name__=='__main__': unittest.main()
