@@ -141,6 +141,17 @@ class Tests(unittest.TestCase):
             return dict(good)
         with patch.object(main,'ai',side_effect=fake_ai): p=main.editorial([],ev,[])
         self.assertEqual(p['brief'],[]); self.assertTrue(p['review']['approved'])
+    def test_fact_check_drops_the_voiceover_rather_than_the_day(self):
+        ev=[{'url':'https://a.example/1','text':'a'},{'url':'https://b.example/2','text':'b'}]
+        good=dict(self.explainer(),voiceover=StudioTests.VO);seen=[]
+        def fake_ai(prompt,data,small=None):
+            if prompt is main.FACT_CHECK:
+                seen.append((bool(data['draft'].get('brief')),bool(data['draft'].get('voiceover'))))
+                return {'approved':not data['draft'].get('voiceover'),'reason':'the voiceover says "every plant", the excerpts say "most"'}
+            return dict(good)
+        with patch.object(main,'ai',side_effect=fake_ai): p=main.editorial([],ev,[])
+        self.assertEqual(p['voiceover'],'');self.assertTrue(p['review']['approved'])  # the reel is made with music only; nothing unchecked is published
+        self.assertEqual(seen[0],(True,True));self.assertEqual(seen[-1],(False,False));self.assertTrue(all(v for _,v in seen[:-1]))  # the narration was in front of the checker every time until it was dropped
     def test_stories_about_a_recent_post_are_never_offered_to_the_writer(self):
         ev=[{'url':'https://a.example/1','text':'Nancy Grace Roman telescope shows off debut photos — body'},
             {'url':'https://b.example/2','text':'Fornax galaxy cluster mapped — body'},{'url':'https://c.example/3','text':'Bee brains count to five — body'}]
@@ -358,18 +369,18 @@ class StudioTests(unittest.TestCase):
     def test_voice_engines_fall_back_in_order_and_can_be_switched_off(self):
         import sys
         v=main.voice
-        with patch.dict('os.environ',{'VOICEOVER':'','GEMINI_API_KEY':''}): self.assertEqual(v.engines(),['kokoro'])
-        with patch.dict('os.environ',{'VOICEOVER':'auto','GEMINI_API_KEY':'k'}): self.assertEqual(v.engines(),['kokoro','gemini'])
-        with patch.dict('os.environ',{'VOICEOVER':'gemini','GEMINI_API_KEY':'k'}): self.assertEqual(v.engines(),['gemini'])
+        for auto in ('','auto','kokoro','something'):  # the default never calls a hosted API, key or no key: nothing can be billed
+            with patch.dict('os.environ',{'VOICEOVER':auto,'GEMINI_API_KEY':'k'}): self.assertEqual(v.engines(),['kokoro'])
+        with patch.dict('os.environ',{'VOICEOVER':'gemini','GEMINI_API_KEY':'k'}): self.assertEqual(v.engines(),['gemini','kokoro'])  # opt-in, the local engine stays behind it
         for off in ('off','false','0','no'):
             with patch.dict('os.environ',{'VOICEOVER':off,'GEMINI_API_KEY':'k'}): self.assertEqual(v.engines(),[])
         calls=[]
-        def broken(text,out): calls.append('kokoro');raise ImportError('kokoro_onnx is not installed')
-        def hosted(text,out): calls.append('gemini');self.tone(out,0.6,21.0,[(2.0,2.4),(6.0,6.4),(11.0,11.4),(15.0,15.4),(17.0,17.4)]);return out,None,'Gemini Puck'
-        with tempfile.TemporaryDirectory() as d, patch.dict('os.environ',{'VOICEOVER':'auto','GEMINI_API_KEY':'k'}):
-            with patch.dict(v.ENGINES,{'kokoro':broken,'gemini':hosted}):
-                got=v.synth(self.VO,Path(d));self.assertEqual(calls,['kokoro','gemini'])
-                self.assertEqual((got['engine'],got['timing'],len(got['words'])),('gemini','estimated',v.word_count(self.VO)))
+        def broken(text,out): calls.append('gemini');raise RuntimeError('HTTP 429')
+        def hosted(text,out): calls.append('kokoro');self.tone(out,0.6,21.0,[(2.0,2.4),(6.0,6.4),(11.0,11.4),(15.0,15.4),(17.0,17.4)]);return out,None,'Stand-in'
+        with tempfile.TemporaryDirectory() as d, patch.dict('os.environ',{'VOICEOVER':'gemini','GEMINI_API_KEY':'k'}):
+            with patch.dict(v.ENGINES,{'gemini':broken,'kokoro':hosted}):
+                got=v.synth(self.VO,Path(d));self.assertEqual(calls,['gemini','kokoro'])  # the first engine fails, the next one narrates
+                self.assertEqual((got['engine'],got['timing'],len(got['words'])),('kokoro','estimated',v.word_count(self.VO)))
                 self.assertLess(got['onset'],v.ONSET_MAX);self.assertAlmostEqual(got['seconds'],21.1,delta=0.2)  # the 0.6 s of silence before the first word is cut
                 self.assertLess(v.onset(got['path']),0.05);self.assertEqual(v.check(got['words'],got['seconds'],28),[])  # speech starts on frame 1
                 starts=[w[1] for w in got['words']];self.assertEqual(starts,sorted(starts));self.assertEqual(got['words'][0][1],0.0)
@@ -382,12 +393,12 @@ class StudioTests(unittest.TestCase):
                 self.assertIsNone(main.pick_voice(dict(self.P),Path(d)))  # no script: nothing to say
             def slow(text,out): self.tone(out,0.0,60.0);return out,None,'Slow'
             def late(text,out): raise RuntimeError('HTTP 429')
-            with patch.dict(v.ENGINES,{'kokoro':slow,'gemini':late}):  # an implausible read is refused, then the next engine fails too: music only, never an error
+            with patch.dict(v.ENGINES,{'gemini':late,'kokoro':slow}):  # an implausible read is refused, then the next engine fails too: music only, never an error
                 self.assertIsNone(v.synth(self.VO,Path(d),limit=27));q=dict(self.P,voiceover=self.VO);self.assertIsNone(main.pick_voice(q,Path(d)))
                 self.assertNotIn('reel_voice',q);self.assertEqual(main.design.plan(q),main.design.plan(self.P))  # the reel is cut exactly as before
             with patch.dict(sys.modules,{'kokoro_onnx':None}), patch.dict('os.environ',{'VOICEOVER':'kokoro'}): self.assertIsNone(v.synth(self.VO,Path(d)))  # engine not installed
             def quota(name): raise main.QuotaExceeded('tts')
-            with patch.dict(v.ENGINES,{'gemini':hosted}): self.assertIsNone(v.synth(self.VO,Path(d),order=['gemini'],guard=quota))
+            with patch.dict(v.ENGINES,{'gemini':hosted,'kokoro':late}): self.assertIsNone(v.synth(self.VO,Path(d),guard=quota))  # the daily guard is spent: the hosted engine is not called
     def test_engine_word_times_map_to_caption_words_with_numbers(self):
         v=main.voice
         toks=['TurnTag','hit','2,000','controllers.','Most','run','S7.'];counts=[2,1,2,1,1,1,2]
@@ -417,6 +428,8 @@ class StudioTests(unittest.TestCase):
             self.assertFalse(any(w.endswith(('.',',')) for w,_ in toks))
         self.assertEqual(n,len(spoken))  # every spoken word is shown once, in order
         self.assertEqual(len(d.captions(p)),sum(len(g['hits']) for g in pages));self.assertEqual(d.captions(p)[0][0],0.0)
+        loose=d.pages(dict(p,reel_voice=dict(v,timing='estimated')))  # estimated word times: each page lands whole, at its phrase start
+        self.assertEqual([g['text'] for g in loose],[g['text'] for g in pages]);self.assertTrue(all(len(g['hits'])==1 and g['hits'][0][1:]==(0,len(d.tokens(g['text']))) for g in loose))
         plan=d.plan(p);per=d.period(p);beat=0
         for s in plan:
             self.assertEqual(s['beat'],beat);self.assertEqual(s['frame'],round(beat*per*d.FPS));beat+=s['beats']  # every cut is on a beat of the track

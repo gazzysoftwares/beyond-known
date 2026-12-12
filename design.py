@@ -656,8 +656,12 @@ def pages(p):
     """The narrated reel's captions: [{'text', 'k', 'start', 'sentence', 'hits': [(seconds, first word, end word)]}].
     Page 1 is the cover's hook, whole on frame 1 while the narrator says the opening sentence. After it the
     script lands as it is spoken: a page holds one phrase of up to PAGE_WORDS words (never across a
-    sentence end, a comma or a pause), each word lands at its own time and a highlighted phrase as one hit."""
+    sentence end, a comma or a pause), each word lands at its own time and a highlighted phrase as one hit
+    (the whole page as one hit when the word times are only estimated)."""
     words = narration(p)['words']
+    # Word times that were estimated (an engine that returns audio only) are right at the start of a phrase and
+    # only roughly inside it (measured: median 0.1 s off, up to 0.4 s), so such a page lands whole, as one hit.
+    loose = narration(p).get('timing') == 'estimated'
     first = next((i + 1 for i, w in enumerate(words) if _ends(w[0])), min(len(words), 9))
     if first > 14 or first >= len(words): first = min(len(words) - 1, 9)
     hook = hook_text(p)
@@ -669,7 +673,7 @@ def pages(p):
         show = [re.sub(r'[.,;:]+$', '', w[0]) or w[0] for w in cur]  # captions carry no commas or full stops
         hits = []
         for i, w in enumerate(cur):
-            if i and w[3] and cur[i - 1][3]: hits[-1] = (hits[-1][0], hits[-1][1], i + 1)
+            if i and ((w[3] and cur[i - 1][3]) or loose): hits[-1] = (hits[-1][0], hits[-1][1], i + 1)
             else: hits.append((max(0.0, w[1] - CAPTION_LEAD), i, i + 1))
         out.append({'text': ' '.join(f'**{t}**' if w[3] else t for t, w in zip(show, cur)), 'k': 1, 'start': hits[0][0], 'sentence': fresh, 'hits': hits})
         fresh = _ends(cur[-1][0]); cur = []

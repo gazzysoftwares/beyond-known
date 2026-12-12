@@ -89,7 +89,7 @@ Repository → Settings → Secrets and variables → Actions.
 | `TELEGRAM_CHANNELS` | optional – empty = built-in 16 channels (@scihubAI and the 15 channels of the "Tech" folder). `TELEGRAM_FOLDERS` accepts `t.me/addlist/…` links, but Telegram's public folder page doesn't list its channels, so list @usernames instead |
 | `VIRAL_LIFT`, `PERFORMANCE_DAYS` | optional – `1.5`, `45`: how much better than average a niche must do, over how many days, to be kept going |
 | `CONTENT_FORMAT` | optional – `both` (default: one approved story is posted as a reel and, at a later run, as a carousel), `reel`, `carousel` (that format only) or `alternate` (one format a day). **If this variable is set to `alternate` from before, delete it or set `both`** |
-| `VOICEOVER` | optional – `auto` (default: reels are narrated when a voice engine works), `off`, `kokoro` or `gemini` (that engine only). See "Narrated reels" |
+| `VOICEOVER` | optional – `auto` (default: reels are narrated by the local Kokoro engine; nothing hosted is called), `off`, or `gemini` (Gemini TTS first, Kokoro behind it; read "Narrated reels" before choosing it) |
 | `VOICE_NAME`, `VOICE_SPEED` | optional – `af_heart`, `1.15`: the Kokoro narrator and its reading speed. Keep one voice: it is the account's character |
 | `REEL_VIDEO` | optional – `auto` (default: stock footage behind the reel when drafts are reviewed and a footage key is set), `true`, `false` (always the still photo) |
 | `REEL_MAX_SECONDS` | optional – `30`: the longest a narrated reel may be (the script is written for 15-25 s). Raise it only together with a longer script |
@@ -183,17 +183,23 @@ Supabase project from pausing.
   (at most 8%) to the reel's grid; if the tempi are further apart the cuts will not sit on that track's beat.
 - **Narrated reels** (`voice.py`, `design.py`, `music.py`; 15-25 s, at most `REEL_MAX_SECONDS`): the writer
   adds a `voiceover` to the draft, 40-70 words written for the ear, opening with the hook's claim. It is held
-  to the same evidence rules as every other field, is in the fact-checker's list, is checked for length and
+  to the same evidence rules as every other field, is in the fact-checker's list (a draft the checker still rejects after its rewrite is checked once more
+  without the voiceover, and then posts with a music-only reel rather than not at all), is checked for length and
   clichés, and is sent to the voice engine exactly as it was checked. Order of work: voice, then music
   (analysed for the reel's real length), then footage, then the render, then the mix.
-  - *Engines* (`VOICEOVER=auto`): **Kokoro-82M** through `kokoro-onnx` on the runner's CPU first (model and
+  - *Engines*: the default (`VOICEOVER=auto`) is **Kokoro-82M** through `kokoro-onnx` on the runner's CPU (model and
     code Apache 2.0, no key, no quota; `requirements-voice.txt`, installed by its own workflow step that may
     fail without stopping the run; the two model files, about 350 MB, are pinned by SHA-256 in `voice.py` and
     kept in the Actions cache). It reports the length of every phoneme, so word times come from the engine,
-    and the same text always gives the same audio. Then **Gemini TTS** on the free tier of the Gemini API
-    (`GEMINI_API_KEY`; at most `TTS_DAILY_REQUEST_LIMIT`=3 requests a day): it returns audio only, so word
-    times are estimated from syllables and pinned to the pauses in the audio, exact at phrase starts and
-    approximate inside a phrase. Its request format follows Google's documentation but has **not been run
+    and the same text always gives the same audio. It costs nothing and cannot be billed. **Gemini TTS**
+    (`gemini-3.8-flash-tts`, then `-lite`) is used only with `VOICEOVER=gemini`, with Kokoro behind it. Google's
+    price list shows it as free of charge on the free tier (checked 2026-12-12), but the free daily limit for
+    TTS is not in the documentation (it is shown per project at https://aistudio.google.com/rate-limit), and a
+    key whose Google project has billing switched on is charged for it, so check both before you opt in
+    (the code allows at most `TTS_DAILY_REQUEST_LIMIT`=3 requests a day). It returns audio only, so word
+    times are estimated from syllables and pinned to the pauses in the audio: right at phrase starts, only
+    rough inside a phrase (measured against Kokoro's own times: median 0.1 s off, up to 0.4 s), so with this
+    engine each caption page lands whole instead of word by word. It is also a different narrator. Its request format follows Google's documentation but has **not been run
     against the live API** from here. When every engine fails, or the audio's length is implausible for its
     word count, the reel is made exactly as before: music only. The day never fails for the voice.
   - *Picture*: speech starts on frame 1 (leading silence is cut; audio that starts later than 0.3 s is
@@ -206,7 +212,7 @@ Supabase project from pausing.
     to -14 LUFS in two passes.
   - *Disclosure*: Meta asks for a label on realistic-sounding AI audio. A narrated reel is published with
     `is_ai_generated=true` (the "AI info" label; if Instagram refuses the parameter the reel still posts and
-    you are told to add the label by hand), and the caption credits say "Reel narration: AI-generated voice".
+    you are told to add the label by hand; its Story share asks for the label too), and the caption credits say "Reel narration: AI-generated voice".
   - `mode: refresh-audio` on a narrated draft makes the Kokoro voice again (same text, same audio) and mixes
     it with the new track; a voice that cannot be reproduced exactly (Gemini, or Kokoro not installed)
     makes it stop without changing anything, because the captions are part of the picture.

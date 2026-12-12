@@ -484,6 +484,10 @@ def editorial(telegram,evidence,history,perf=None):
                 p=dict(p,brief=[]);LOG.info('Checking the draft again without its explainer points')
                 verdict=ai(FACT_CHECK,{'draft':p,'evidence':selected})
                 if verdict.get('approved') is True: break
+            if p.get('voiceover'):  # so is the narration: a reel with music only rather than no post (what is left must still pass on its own)
+                p=dict(p,voiceover='');LOG.info('Checking the draft again without its voiceover')
+                verdict=ai(FACT_CHECK,{'draft':p,'evidence':selected})
+                if verdict.get('approved') is True: break
             raise ValueError('Fact-check gate rejected the draft')
         p=fix('Fact-check: '+str(verdict.get('reason',''))[:400],p)
     p['sources']=selected;p['review']=verdict;return p
@@ -524,7 +528,7 @@ def pick_voice(p, tmp):
     try: v=voice.synth(text,tmp,limit=design.max_seconds()-design.END_CARD-1.7,guard=guard)
     except Exception as e: LOG.warning('Narration failed (%s)',type(e).__name__);v=None
     if not v: LOG.info('No narration today: the reel is music only');return None
-    timing={'seconds':v['seconds'],'words':v['words']}
+    timing={'seconds':v['seconds'],'words':v['words'],'timing':v['timing']}
     if not design.narration(dict(p,reel_voice=timing)): LOG.warning('Narration timing unusable; the reel is music only');return None
     p['reel_voice']=timing
     p['voice']={'ai':True,'credit':voice.CREDIT,'engine':v['engine'],'voice':v['voice'],'timing':v['timing'],'seconds':v['seconds'],'onset':v['onset']}
@@ -1005,7 +1009,7 @@ def record_post(job, part, mid, note=''):
     p['posts']=posts
     return p,any(x not in posts for x in job_parts(job))
 
-def share_story(st, day, part, urls, pending=0):
+def share_story(st, day, part, urls, pending=0, label=None):
     """Best effort: put the post that just went live into the Stories tray as well (the reel's video, or the
     carousel's cover), from the same uploaded file. Stories count toward Instagram's publishing limit, so
     one is only made when that limit still has room for the feed posts this story is waiting on (`pending`),
@@ -1017,7 +1021,11 @@ def share_story(st, day, part, urls, pending=0):
         room=ig_publish_room()
         if room is not None and room<=pending: LOG.info("Story skipped: Instagram's publishing limit is kept for the feed posts");return ''
         if not st.consume_quota('ig:'+day,'ig_story',1,limit('IG_DAILY_STORY_LIMIT',2)): LOG.info('Story skipped: IG_DAILY_STORY_LIMIT reached for %s',day);return ''
-        cid=ig('POST',env('IG_USER_ID')+'/media',{'media_type':'STORIES',('video_url' if part=='reel' else 'image_url'):urls[0]})['id']
+        story={'media_type':'STORIES',('video_url' if part=='reel' else 'image_url'):urls[0]}
+        try: cid=ig('POST',env('IG_USER_ID')+'/media',{**story,**(label or {})})['id']  # a narrated reel keeps its AI label as a Story
+        except RuntimeError:
+            if not label: raise
+            LOG.info('The Story did not take the AI label; sharing it without');cid=ig('POST',env('IG_USER_ID')+'/media',story)['id']
         wait_container(cid,120);sid=str(publish_container(cid))
         LOG.info('Shared the %s of %s as a Story (%s)',part,day,sid);return sid
     except Exception as e: LOG.warning('Story for the %s of %s skipped (the feed post is not affected): %s',part,day,e);return ''
@@ -1042,7 +1050,7 @@ def after_publish(st, job, part, mid, pending=0):
     They run once, in the run that published the post, and never from a retry or a reconcile, so neither can
     repeat. Each is best effort: a failure is logged and never fails the run or the post."""
     out={}
-    sid=share_story(st,str(job['day']),part,part_urls(job,part),pending)
+    sid=share_story(st,str(job['day']),part,part_urls(job,part),pending,ai_label(job.get('package') or {},part))
     if sid: out['story']=sid
     cid=seed_comment(mid,(job.get('package') or {}).get('question'))
     if cid: out['comment']=cid

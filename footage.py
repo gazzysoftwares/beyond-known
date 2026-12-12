@@ -103,6 +103,7 @@ def candidates(queries, topic, keep=8):
         for name, fn in (('Pixabay', pixabay_videos), ('Pexels', pexels_videos)):
             try: results += fn(q[:80])
             except Exception as e: LOG.warning('%s video search unavailable for %r (%s)', name, q, type(e).__name__)
+        if results and not any(allowed(r.get('url')) for r in results): LOG.info('Video search %r: %s results, none on an allowed download host', q, len(results))
         for r in results:
             url = r.get('url') or ''; text = images.describe(r); secs = r.get('seconds') or 0
             if url in seen or not allowed(url) or r.get('license') not in LICENSES or images.AVOID.search(text) or AVOID.search(text): continue
@@ -153,7 +154,7 @@ def choose(queries, topic, folder, judge=None, count=3):
     if not queries: return []
     cands = candidates(queries, topic)
     if len(cands) < 2:
-        LOG.info('No stock footage candidates for %s; the reel uses the still photo', queries); return []
+        LOG.info('Fewer than two usable stock clips for %s (after the people/logo/size/length filters); the reel uses the still photo', queries); return []
     how, order = 'keywords', [c for c in cands if c['_overlap'] >= 2]
     if judge:
         try:

@@ -1,12 +1,15 @@
 """AI narration for reels: the fact-checked `voiceover` script read aloud, with the time of every word.
 
-Engines, tried in order (VOICEOVER=auto); when all fail the reel is made as before, with music only:
-- kokoro: Kokoro-82M through kokoro-onnx on the runner's CPU (model and code Apache 2.0, no key, no
-  quota). The model reports each phoneme's length, so word times come from the engine itself, and the
-  same text always gives the same audio: one narrator, every day.
-- gemini: Gemini TTS on the free API tier (GEMINI_API_KEY). It returns audio only, so word times are
-  estimated from syllables and pinned to the pauses found in the audio: good to the phrase, less exact
-  inside one. Used when Kokoro is not installed, or with VOICEOVER=gemini.
+Engines; when every one in the chain fails the reel is made as before, with music only:
+- kokoro (the default, VOICEOVER=auto): Kokoro-82M through kokoro-onnx on the runner's CPU (model and code
+  Apache 2.0, no key, no quota, nothing that could ever be billed). The model reports each phoneme's
+  length, so word times come from the engine itself, and the same text always gives the same audio: one
+  narrator, every day.
+- gemini (only with VOICEOVER=gemini; Kokoro stays behind it as the fallback): Gemini TTS through
+  GEMINI_API_KEY. Google lists it as free of charge on the free tier, but a key whose project has billing
+  switched on is charged for it, its free daily limit is not published, and it returns audio only, so word
+  times are estimated from syllables and pinned to the pauses found in the audio: good to the phrase,
+  less exact inside one. It is therefore never called unless the owner asks for it.
 Speech starts on the reel's first frame (leading silence is cut) and the audio is rejected when its length
 is implausible for its word count. A synthetic voice is always disclosed (see main.credit_lines).
 """
@@ -32,7 +35,8 @@ GEMINI_STYLE = 'energetic science news narrator: confident, clear, brisk pace, n
 
 def _env(name, default=''): return (os.getenv(name) or default).strip()
 def mode():
-    """VOICEOVER = auto (default: narrate when an engine works) | off | kokoro | gemini (that engine only)."""
+    """VOICEOVER = auto (default: the local engine, when it is installed) | kokoro (the same) | gemini (Gemini
+    TTS first, the local engine behind it) | off."""
     v = _env('VOICEOVER', 'auto').lower()
     return 'off' if v in OFF else v if v in ('kokoro', 'gemini') else 'auto'
 
@@ -40,7 +44,7 @@ def mode():
 def engines():
     m = mode()
     if m == 'off': return []
-    return [m] if m != 'auto' else ['kokoro'] + (['gemini'] if _env('GEMINI_API_KEY') else [])
+    return ['gemini', 'kokoro'] if m == 'gemini' else ['kokoro']  # no hosted call unless it is asked for: nothing here can be billed by default
 
 
 def plain(text): return re.sub(r'\s+', ' ', str(text or '').replace('**', '')).strip()
