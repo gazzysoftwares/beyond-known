@@ -345,12 +345,57 @@ def _loudness(audio, chain, seconds):
     except Exception: return ''
 
 
-def mix(video, audio, seconds, out, start=0.0, tempo=1.0):
+VOICE_LUFS = -15.0   # the narration's own level before the final pass: speech carries the mix
+BED_DB = -8.0        # the music sits this far under its solo level for the whole of a narrated reel...
+DUCK = 'threshold=0.05:ratio=3:attack=12:release=380:makeup=1'  # ...and a compressor keyed by the voice pushes it down further under every word; it swells back in the pauses and on the end card
+
+
+def _measure(args, graph, label, seconds, target=-14.0):
+    """loudnorm's first pass over the output `label` of a filter graph: the measured values as second-pass
+    options ('' when the measurement fails, which leaves a single dynamic pass)."""
+    import json, subprocess
+    try:
+        err = subprocess.run(['ffmpeg', '-hide_banner', '-nostats', *args, '-filter_complex', f'{graph};[{label}]loudnorm=I={target}:TP=-1.5:LRA=11:print_format=json[m]',
+                              '-map', '[m]', '-t', f'{seconds:.2f}', '-f', 'null', '-'], capture_output=True, text=True, timeout=120).stderr
+        m = json.loads(err[err.rindex('{'):err.rindex('}') + 1])
+        vals = {k: float(m[k]) for k in ('input_i', 'input_tp', 'input_lra', 'input_thresh', 'target_offset')}
+        if not all(math.isfinite(v) for v in vals.values()): return ''
+        return (':measured_I={input_i}:measured_TP={input_tp}:measured_LRA={input_lra}:measured_thresh={input_thresh}'
+                ':offset={target_offset}:linear=true').format(**vals)
+    except Exception: return ''
+
+
+def mix_voice(video, audio, voice, seconds, out, start=0.0, tempo=1.0):
+    """The narrated reel's sound: the voice from the first sample (the caption times count from there), the
+    track under it from its chosen beat, held BED_DB down and ducked further by the voice itself (sidechain
+    compression), then the SUM brought to -14 LUFS in two passes, so the reel is as loud as any other and
+    the voice stays clearly on top. Both stems are levelled on their own first."""
+    import subprocess
+    fade = min(1.0, seconds / 8); fade_out = max(0.0, seconds - fade)
+    args = ['-i', str(voice), '-stream_loop', '-1', '-i', str(audio)]
+    v0 = f'[0:a]aformat=sample_fmts=fltp:channel_layouts=mono,aresample=44100,highpass=f=70,apad=whole_dur={seconds:.3f},atrim=end={seconds:.3f}'
+    m0 = f'[1:a]atrim=start={start:.3f},asetpts=PTS-STARTPTS,' + (f'atempo={tempo:.5f},' if abs(tempo - 1) > 1e-4 else '') + f'atrim=end={seconds:.3f},aformat=channel_layouts=stereo,aresample=44100'
+    lv = _measure(args, v0 + '[v]', 'v', seconds, VOICE_LUFS); lm = _measure(args, m0 + '[b]', 'b', seconds)
+    graph = (f'{v0},loudnorm=I={VOICE_LUFS}:TP=-1.5:LRA=11{lv},aresample=44100,asplit[vk][vm];'
+             f'{m0},loudnorm=I=-14:TP=-1.5:LRA=11{lm},aresample=44100,volume={BED_DB}dB[bed];'
+             f'[bed][vk]sidechaincompress={DUCK}[duck];'
+             f'[vm]aformat=channel_layouts=stereo[vs];[duck][vs]amix=inputs=2:normalize=0:duration=first[sum]')
+    final = _measure(args, graph, 'sum', seconds)
+    subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', str(video), *args, '-filter_complex',
+                    graph.replace('[0:a]', '[1:a]').replace('[1:a]atrim', '[2:a]atrim') + f';[sum]loudnorm=I=-14:TP=-1.5:LRA=11{final},aresample=44100,afade=t=out:st={fade_out:.2f}:d={fade:.2f}[a]',
+                    '-map', '0:v', '-map', '[a]', '-t', f'{seconds:.3f}', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-ar', '44100', '-ac', '2',
+                    '-movflags', '+faststart', str(out)], check=True)
+    return out
+
+
+def mix(video, audio, seconds, out, start=0.0, tempo=1.0, voice=None):
     """Lay the track under the reel from exactly `start` seconds (sample-accurate, the same clock analyse()
     used, so the reel's first frame sits on the chosen beat): looped/trimmed to length, optionally nudged
     in tempo to match a reel that is already cut, loudness-normalised in two passes to Instagram's -14 LUFS,
-    a 30 ms fade in (no click, the first beat keeps its attack) and a short fade out, AAC 44.1 kHz stereo."""
+    a 30 ms fade in (no click, the first beat keeps its attack) and a short fade out, AAC 44.1 kHz stereo.
+    With `voice` (a narration file) the track is ducked under it instead: see mix_voice."""
     import subprocess
+    if voice: return mix_voice(video, audio, voice, seconds, out, start, tempo)
     fade = min(1.0, seconds / 8); fade_out = max(0.0, seconds - fade)
     chain = f'atrim=start={start:.3f},asetpts=PTS-STARTPTS,' + (f'atempo={tempo:.5f},' if abs(tempo - 1) > 1e-4 else '')
     measured = _loudness(audio, chain, seconds)

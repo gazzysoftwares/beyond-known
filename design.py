@@ -10,16 +10,21 @@ Designed like an editorial studio's explainer, for how Instagram is actually con
 - Reels: the hook is readable on frame 1 (no title card, no fade from black). Every cut and every
   text hit is placed on the soundtrack's beat grid (see music.analyse); text slams in within a few
   frames, the background whips to a new crop on each cut and pulses with the beat. 10-16 seconds.
+- Narrated reels (voice.py supplies the voice and the time of every word): the narrator says the hook
+  on frame 1 while it stands whole on screen, then the script lands word by word as it is spoken, a few
+  words to a page, in the same slam; the picture still cuts on the music's beat, at the beat nearest
+  each sentence or phrase start, over 2-4 stock clips when footage was found. 15-25 seconds.
 Every text element stays inside Instagram's safe zones (the interface covers the reel's top,
 bottom and right edge). Fonts are bundled (fonts/, SIL Open Font License) so the cloud runner
 renders exactly what was designed; system fonts are only a fallback.
 """
 from __future__ import annotations
-import functools, math, os, re, shutil, subprocess
+import functools, logging, math, os, re, shutil, subprocess
 from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 ROOT = Path(__file__).resolve().parent
+LOG = logging.getLogger('beyond-known')
 FONTS = ROOT / 'fonts'
 BG = (11, 13, 16); IVORY = (244, 245, 240); LIME = (212, 250, 69); MUTED = (168, 173, 180)
 SOFT = (226, 228, 222); LINE = (58, 64, 72)
@@ -595,7 +600,8 @@ def plan(p):
     """The reel cut to the music: one entry per on-screen beat (the last is the end card) with its start
     and length in musical beats and in frames. Every entry starts exactly on a beat of the track and lasts
     a whole number of beats, so every cut lands on the music; frames come from the beat count, not from
-    summed durations, so nothing drifts."""
+    summed durations, so nothing drifts. A narrated reel is planned around its voice instead (_voiced_plan)."""
+    if narration(p): return _voiced_plan(p)
     per = period(p)
     def count(seconds):
         n = max(2, math.ceil(seconds / per - 0.2))
@@ -614,6 +620,132 @@ def plan(p):
 
 def timeline(p): return [(s['text'], s['frames'] / FPS) for s in plan(p)]
 def reel_seconds(p): return round(sum(s['frames'] for s in plan(p)) / FPS, 3)
+
+
+# ---------------------------------------------------------------- narrated reel: the voice drives the timeline
+
+CAPTION_LEAD = 0.05   # a caption word lands this long before the engine's word time: measured, the engine's times trail the audible onset by 30-70 ms, and a caption that is early reads as in sync while a late one never does
+PAGE_WORDS = 4        # caption words on screen at once: big enough to read at a glance, short enough to follow the voice
+PAGE_CHARS = 24
+CUT_MIN, CUT_MAX = 1.1, 3.2  # seconds between background cuts under a voice: never frantic, never static
+
+
+def max_seconds():
+    """Longest reel a narration may make (REEL_MAX_SECONDS, default 30; music-only reels keep MAX_SECONDS)."""
+    try: return float(min(90, max(MAX_SECONDS, float(_env('REEL_MAX_SECONDS', '30')))))
+    except ValueError: return 30.0
+
+
+def narration(p):
+    """The reel's voice timing (p['reel_voice'], written by main after voice.synth), or None when there is no
+    usable one: {'seconds', 'words': [[word, start, end, highlighted], ...]} with times in seconds from frame 1."""
+    v = p.get('reel_voice') if isinstance(p, dict) else None
+    num = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool)
+    if not isinstance(v, dict) or not num(v.get('seconds')) or not isinstance(v.get('words'), list): return None
+    w = v['words']
+    if len(w) < 8 or not 3 <= v['seconds'] <= max_seconds() - END_CARD: return None
+    if any(not (isinstance(x, (list, tuple)) and len(x) >= 4 and isinstance(x[0], str) and x[0].strip() and num(x[1]) and num(x[2]) and 0 <= x[1] <= x[2] <= v['seconds'] + 0.1) for x in w): return None
+    if any(b[1] < a[1] for a, b in zip(w, w[1:])): return None
+    return v
+
+
+def _ends(word, marks='.!?'): return word.rstrip('"\')’”')[-1:] in marks
+
+
+def pages(p):
+    """The narrated reel's captions: [{'text', 'k', 'start', 'sentence', 'hits': [(seconds, first word, end word)]}].
+    Page 1 is the cover's hook, whole on frame 1 while the narrator says the opening sentence. After it the
+    script lands as it is spoken: a page holds one phrase of up to PAGE_WORDS words (never across a
+    sentence end, a comma or a pause), each word lands at its own time and a highlighted phrase as one hit."""
+    words = narration(p)['words']
+    first = next((i + 1 for i, w in enumerate(words) if _ends(w[0])), min(len(words), 9))
+    if first > 14 or first >= len(words): first = min(len(words) - 1, 9)
+    hook = hook_text(p)
+    out = [{'text': hook, 'k': 0, 'start': 0.0, 'sentence': True, 'hits': [(0.0, 0, len(tokens(hook)))]}]
+    cur = []; fresh = True
+    def flush():
+        nonlocal cur, fresh
+        if not cur: return
+        show = [re.sub(r'[.,;:]+$', '', w[0]) or w[0] for w in cur]  # captions carry no commas or full stops
+        hits = []
+        for i, w in enumerate(cur):
+            if i and w[3] and cur[i - 1][3]: hits[-1] = (hits[-1][0], hits[-1][1], i + 1)
+            else: hits.append((max(0.0, w[1] - CAPTION_LEAD), i, i + 1))
+        out.append({'text': ' '.join(f'**{t}**' if w[3] else t for t, w in zip(show, cur)), 'k': 1, 'start': hits[0][0], 'sentence': fresh, 'hits': hits})
+        fresh = _ends(cur[-1][0]); cur = []
+    for i, w in enumerate(words[first:], first):
+        if cur:
+            run = w[3] and cur[-1][3]  # a highlighted phrase stays on one page
+            size = len(cur) >= PAGE_WORDS + (1 if _ends(w[0], '.!?,;:') else 0) or sum(len(x[0]) + 1 for x in cur) + len(w[0]) > PAGE_CHARS + (4 if run else 0) + (8 if _ends(w[0], '.!?,;:') else 0)  # a phrase's last word is not left alone on a page
+            if (size and not run) or len(cur) >= PAGE_WORDS + 2 or w[1] - cur[-1][2] > 0.3: flush()
+        cur.append(w)
+        if _ends(w[0], '.!?,;:'): flush()
+    flush()
+    return out
+
+
+def _voiced_plan(p):
+    """Background cuts of a narrated reel, in the same shape as plan(): the voice sets the length, the music
+    sets the cuts. Each cut sits on the beat nearest a caption page's start (sentence starts first), CUT_MIN to
+    CUT_MAX seconds apart; the end card starts on the first beat after the last word."""
+    per = period(p); v = narration(p)
+    lo = max(2, math.ceil(CUT_MIN / per - 0.01)); hi = max(lo + 1, int(CUT_MAX / per))
+    end = max(lo, math.ceil((v['seconds'] + 0.1) / per - 0.05))
+    marks = [0, end]
+    for want in (True, False):
+        for g in pages(p)[1:]:
+            b = round((g['start'] + CAPTION_LEAD) / per)
+            if g['sentence'] == want and all(abs(b - m) >= lo for m in marks): marks.append(b)
+    marks.sort(); cuts = [0]
+    for a, b in zip(marks, marks[1:]):  # a long phrase still gets a cut: split it evenly, on beats
+        n = math.ceil((b - a) / hi)
+        cuts += [a + round((b - a) * j / n) for j in range(1, n + 1)]
+    tail = max(2, math.ceil(END_CARD / per - 0.2)); tail += tail % 2 if per < 0.45 else 0
+    cuts.append(end + tail)
+    out = []
+    for a, b in zip(cuts, cuts[1:]):
+        f0, f1 = round(a * per * FPS), round(b * per * FPS)
+        out.append({'text': None, 'beat': a, 'beats': b - a, 'frame': f0, 'frames': f1 - f0, 'end': b == cuts[-1]})
+    return out
+
+
+def captions(p):
+    """Caption timing of a narrated reel for checks and tests: [(seconds on screen, words shown)] per hit."""
+    return [(round(max(0, round(t * FPS)) / FPS, 3), ' '.join(w for w, _ in tokens(g['text'])[a:b])) for g in pages(p) for t, a, b in g['hits']]
+
+
+def _voiced_frames(p):
+    """The animated strip of a narrated reel: caption pages change with the voice (not with the cuts), words
+    slam in at their spoken frame, one progress bar runs the whole length, the end card closes as before."""
+    segs = plan(p); total = sum(s['frames'] for s in segs); end = segs[-1]; per = period(p); step = 0.5 if per >= 0.44 else 1.0
+    def cut(text, k, a, b):
+        layer = Image.new('RGBA', (W, H_REEL), (0, 0, 0, 0)); _reel_text(layer, text, k, (a, b)); box = layer.getbbox()
+        return (layer.crop(box), box[0], box[1] - OV_TOP) if box else None
+    screens = []
+    for g in pages(p):
+        f0 = max(0, round(g['start'] * FPS))
+        if f0 >= end['frame']: break
+        screens.append((f0, g['k'], [[max(f0, round(t * FPS)), *c, False] for t, a, b in g['hits'] for c in [cut(g['text'], g['k'], a, b)] if c]))
+    card = [[round((end['beat'] + j * step) * per * FPS), *c, False] for j, (a, b) in enumerate(parts(END_TEXT, int(end['beats'] * 0.5 / step) + 1)) for c in [cut(None, 1, a, b)] if c]
+    layer = Image.new('RGBA', (W, H_REEL), (0, 0, 0, 0)); _follow(layer, p); box = layer.getbbox()
+    card.append([round((end['beat'] + (1 if end['beats'] > 2 else 0.5)) * per * FPS), layer.crop(box), box[0], box[1] - OV_TOP, False])
+    screens.append((end['frame'], 1, card))
+    hud = _reel_hud(p, 0, 1, done=False).crop((0, OV_TOP, W, OV_TOP + OV_H)); x0, x1 = _segment(0, 1)
+    i = -1; base = mine = None; k = 0
+    for g in range(total):
+        while i + 1 < len(screens) and g >= screens[i + 1][0]:
+            i += 1; base = hud.copy(); k = screens[i][1]; mine = screens[i][2]
+        for sp in mine:
+            if not sp[4] and g - sp[0] >= len(SLAM): _stamp(base, sp[1], sp[2], sp[3]); sp[4] = True
+        im = base.copy()
+        ImageDraw.Draw(im).rectangle((x0, REEL_TOP - 40 - OV_TOP, x0 + (x1 - x0) * (g + 1) / total, REEL_TOP - 33 - OV_TOP), fill=LIME + (255,))
+        for f0, sprite, x, y, landed in mine:
+            age = g - f0
+            if landed or age < 0: continue
+            z = (SETTLE if k == 0 else SLAM)[age]
+            big = sprite.resize((max(1, round(sprite.width * z)), max(1, round(sprite.height * z))), Image.BICUBIC)
+            _stamp(im, big, x - (big.width - sprite.width) / 2, y - (big.height - sprite.height) / 2)
+        yield im
 
 
 def parts(text, slots):
@@ -729,6 +861,8 @@ def _sprites(p):
 
 def frames(p):
     """Yield the reel's animated strip, one RGBA image per frame (W x OV_H, starting OV_TOP down the screen)."""
+    if narration(p):
+        yield from _voiced_frames(p); return
     segs = plan(p); n = len(segs); sprites = _sprites(p)
     for k, s in enumerate(segs):
         base = _reel_hud(p, k, n, done=False).crop((0, OV_TOP, W, OV_TOP + OV_H))
@@ -776,15 +910,64 @@ ZOOM_MIN = 1.04  # ...and the camera never pulls back further than this
 FLASH = (0.2, 0.11, 0.05)  # white flash on a cut: opacity on the cut's frame and the two after it
 
 
-def reel(p, folder, photo=None):
+BG_SCALE = 0.75   # stock footage is prepared at this share of the still background's size: it moves, sits half-sunk in obsidian behind the text, and the 2-vCPU runner renders it in time
+REEL_MAXRATE = '6M'  # moving footage would otherwise balloon the file past what Telegram's review message accepts (50 MB)
+
+
+def _bg_size():
+    hs = 2 * round(H_REEL * ZOOM_MAX / 2); cw = 2 * math.ceil(W * ZOOM_MAX / ZOOM_MIN / 2)
+    return cw, hs
+
+
+def footage(p, clips, folder):
+    """Pre-scale the stock clips ONCE into the reel's moving background: one silent video, cut on the reel's
+    own cuts (plan), clip after clip in turn (each returns later in the reel from where it stopped), cover-cropped
+    to 9:16, graded like the photos and sunk halfway into obsidian so every caption reads. `clips` is
+    [{'path', 'seconds'}]. Returns the file, or None when FFmpeg cannot make it (the reel then uses the still)."""
+    clips = [c for c in clips or [] if c.get('path') and Path(c['path']).exists() and float(c.get('seconds') or 0) >= 1][:4]
+    if not clips or not shutil.which('ffmpeg'): return None
+    cw, hs = _bg_size(); pw, ph = 2 * round(cw * BG_SCALE / 2), 2 * round(hs * BG_SCALE / 2)
+    segs = plan(p); used = [0.0] * len(clips); args = []; chains = []
+    for k, s in enumerate(segs):
+        i = k % len(clips); d = s['frames'] / FPS; length = float(clips[i]['seconds'])
+        if used[i] + d > length - 0.1: used[i] = 0.0  # the clip ran out: start it again
+        args += (['-stream_loop', '-1'] if d > length - 0.1 else []) + ['-ss', f'{used[i]:.3f}', '-t', f'{d + 0.5:.3f}', '-i', str(clips[i]['path'])]
+        used[i] += d
+        chains.append(f"[{k}:v]fps={FPS},scale={pw}:{ph}:force_original_aspect_ratio=increase:flags=bilinear,crop={pw}:{ph},setsar=1,format=yuv420p,"
+                      f"tpad=stop=-1:stop_mode=clone,trim=end_frame={s['frames']},setpts=PTS-STARTPTS[s{k}]")
+    # The house grade (design.grade) and the 50% blend with the background colour, in YUV so it costs almost nothing.
+    look = 'eq=contrast=1.1:saturation=1.14,lutyuv=y=val*0.5+14:u=(val-128)*0.5+129:v=(val-128)*0.5+127'
+    graph = ';'.join(chains) + ';' + ''.join(f'[s{k}]' for k in range(len(segs))) + f'concat=n={len(segs)}:v=1:a=0,{look}[v]'
+    out = Path(folder) / 'reel-footage.mp4'
+    try:
+        subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', *args, '-filter_complex', graph, '-map', '[v]', '-frames:v', str(sum(s['frames'] for s in segs)),
+                        '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '16', '-g', '15', '-threads', '2', '-pix_fmt', 'yuv420p', '-an', str(out)],
+                       check=True, capture_output=True, timeout=240)
+        return out
+    except (subprocess.SubprocessError, OSError) as e:
+        LOG.warning('Stock footage could not be prepared (%s); the reel uses the still photo', (getattr(e, 'stderr', b'') or b'').decode('utf-8', 'replace').strip()[-200:] or type(e).__name__)
+        out.unlink(missing_ok=True); return None
+
+
+def reel(p, folder, photo=None, moving=None):
     """Render the reel (silent; main lays the soundtrack under it): the moving background is computed by
-    FFmpeg from one prepared image, the animated text strip is drawn here frame by frame and piped in."""
+    FFmpeg from one prepared image, the animated text strip is drawn here frame by frame and piped in.
+    `moving` is footage()'s video: it replaces the still (cuts instead of whips, same punch, flash and shade)."""
     if not shutil.which('ffmpeg'): raise RuntimeError('Install FFmpeg for Reels')
     folder.mkdir(parents=True, exist_ok=True)
+    if moving is not None:
+        try: return _render(p, folder, photo, Path(moving))
+        except RuntimeError as e: LOG.warning('Reel with stock footage failed (%s); rendering it over the still photo', str(e)[-200:])
+    return _render(p, folder, photo, None)
+
+
+def _render(p, folder, photo, moving):
     total = sum(s['frames'] for s in plan(p))
     # Background: graded, evenly darkened so every beat reads, wide enough to pan across a landscape photo.
-    src = source(photo); hs = 2 * round(H_REEL * ZOOM_MAX / 2); cw = 2 * math.ceil(W * ZOOM_MAX / ZOOM_MIN / 2)
-    ws = 2 * round(min(max(cw, src.width * hs / src.height), W * 2.6) / 2)
+    src = source(photo); cw, hs = _bg_size(); full = ZOOM_MAX
+    if moving is None and narration(p):  # a narrated reel is twice as long: its still is prepared smaller too, so the 2-vCPU runner keeps its pace
+        cw, hs, full = 2 * round(cw * BG_SCALE / 2), 2 * round(hs * BG_SCALE / 2), ZOOM_MAX * BG_SCALE
+    ws = 2 * round(min(max(cw, src.width * hs / src.height), W * 2.6 * full / ZOOM_MAX) / 2)
     bg = Image.blend(Image.new('RGB', (ws, hs), BG), grade(_fit(src, ws, hs)), 0.5 if photo is not None else 1.0)
     bg_path = folder / 'reel-bg.jpg'; bg.save(bg_path, quality=90)
     shade = Image.new('RGBA', (W, H_REEL), BG + (0,))  # still vignette over the moving picture: top and bottom sink into obsidian
@@ -796,17 +979,20 @@ def reel(p, folder, photo=None):
     flash = ','.join("drawbox=x=0:y=0:w=iw:h=ih:t=fill:color=white@{}:enable='{}'".format(
         a, '+'.join(f'between(t,{c + j / FPS - 0.004:.4f},{c + j / FPS + 0.004:.4f})' for c in cuts)) for j, a in enumerate(FLASH))
     graph = (f"[0:v]format=yuv420p,{still},crop={cw}:{hs}:x='(iw-{cw})/2*(1+max(-1,min(1,{pan})))':y=0,"
-             f"scale=w='2*trunc(iw*({zoom})/{ZOOM_MAX}/2)':h='2*trunc(ih*({zoom})/{ZOOM_MAX}/2)':eval=frame:flags=bilinear[pic];"
+             f"scale=w='2*trunc(iw*({zoom})/{full}/2)':h='2*trunc(ih*({zoom})/{full}/2)':eval=frame:flags=bilinear[pic];"
              f"color=c=black:s={W}x{H_REEL}:r={FPS},format=yuv420p[base];"
              f"[base][pic]overlay=x='max(W-w,min(0,(W-w)/2+{shake}))':y='max(H-h,min(0,(H-h)/2+{shake}))':eval=frame:shortest=1:format=yuv420[cam];"
              f"[cam]{flash}[lit];[1:v]format=yuva420p,{still}[shade];[lit][shade]overlay=0:0:format=yuv420[dim];"
              f"[dim][2:v]overlay=0:{OV_TOP}:eof_action=repeat:format=yuv420,format=yuv420p[v]")
+    if moving is not None:  # the prepared footage is already cropped, graded and cut: it only needs the camera's punch
+        graph = (f"[0:v]format=yuv420p,scale=w='2*trunc(iw*({zoom})/{ZOOM_MAX * BG_SCALE}/2)':h='2*trunc(ih*({zoom})/{ZOOM_MAX * BG_SCALE}/2)':eval=frame:flags=bilinear[pic];"
+                 + graph.split('[pic];', 1)[1])
     video = folder / 'reel.mp4'; log = folder / 'reel-ffmpeg.log'
     with log.open('wb') as err:
-        proc = subprocess.Popen(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', bg_path.name, '-i', shade_path.name,
+        proc = subprocess.Popen(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-i', bg_path.name if moving is None else str(moving.resolve()), '-i', shade_path.name,
                                  '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', f'{W}x{OV_H}', '-framerate', str(FPS), '-i', '-',
                                  '-filter_complex', graph, '-map', '[v]', '-frames:v', str(total),
-                                 '-c:v', 'libx264', '-preset', 'superfast', '-crf', '19', '-threads', '2', '-pix_fmt', 'yuv420p', '-an',
+                                 '-c:v', 'libx264', '-preset', 'superfast', '-crf', '19', *([] if moving is None else ['-maxrate', REEL_MAXRATE, '-bufsize', '12M']), '-threads', '2', '-pix_fmt', 'yuv420p', '-an',
                                  '-movflags', '+faststart', video.name], stdin=subprocess.PIPE, stderr=err, cwd=str(folder))
         try:
             for im in frames(p): proc.stdin.write(im.tobytes())
