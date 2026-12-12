@@ -19,7 +19,9 @@ GitHub Actions (cron 04:25 / 13:23 / 15:47 UTC + manual dispatch, 20-min timeout
        ├─ cover photo from Openverse (no key; public domain / CC0 / CC BY only, credited) → Pillow slides / FFmpeg reel
        ├─ Supabase Storage (public bucket, temporary) → Telegram bot: slides + caption + ✅/❌ buttons
        │    tap → Supabase Edge Function `telegram-review` (webhook) → bk_review() records the decision
-       ├─ next run: approved → Telegram channel (if set) → Instagram containers → media_publish (if AUTO_PUBLISH)
+       ├─ next run: approved → Telegram channel (if set) → Instagram REEL → its Story → first comment (if AUTO_PUBLISH)
+       ├─ a later run, ≥2 h after: the CAROUSEL of the same story → its Story → first comment
+       ├─ once a week: media kit for sponsors → your Telegram + bk_settings
        └─ delete temporary media · fetch post insights · persist the run log
 ```
 
@@ -84,9 +86,18 @@ Repository → Settings → Secrets and variables → Actions.
 | `QUIET_HOURS` | optional – `23-8` (IST hours when nothing posts; an approval made then waits for the next daytime run), `off` to disable |
 | `TELEGRAM_CHANNELS` | optional – empty = built-in 16 channels (@scihubAI and the 15 channels of the "Tech" folder). `TELEGRAM_FOLDERS` accepts `t.me/addlist/…` links, but Telegram's public folder page doesn't list its channels, so list @usernames instead |
 | `VIRAL_LIFT`, `PERFORMANCE_DAYS` | optional – `1.5`, `45`: how much better than average a niche must do, over how many days, to be kept going |
-| `CONTENT_FORMAT`, `TIMEZONE`, `PRIMARY_CHANNEL`, `TELEGRAM_CHANNELS`, `RSS_FEEDS`, `MIN_BRAND_FIT` | optional overrides |
+| `CONTENT_FORMAT` | optional – `both` (default: one approved story is posted as a reel and, at a later run, as a carousel), `reel`, `carousel` (that format only) or `alternate` (one format a day). **If this variable is set to `alternate` from before, delete it or set `both`** |
+| `POST_GAP_MINUTES` | optional – `120`: minimum time between the reel and the carousel of one story |
+| `IG_STORIES`, `IG_SEED_COMMENT` | optional – `true`, `true`: after each feed post, share it as a Story and post the draft's question as the first comment. Both are best effort and never fail a post; `false` switches one off |
+| `IG_TRIAL_REELS` | optional – `off` (default), `manual` or `auto`: publish reels as trial reels (non-followers first) |
+| `FUNNEL` | optional – on by default when `TELEGRAM_POST_CHAT_ID` is set: captions, the end slide and the reel end card point to the Telegram channel ("link in bio"); `off` removes it |
+| `NEWSLETTER_URL` | optional – an https sign-up link, added to the Telegram channel post and shown in the review |
+| `SPONSOR_NAME`, `SPONSOR_URL`, `SPONSOR_LINE`, `SPONSOR_PAID_LABEL` | optional – the sponsor slot (off while `SPONSOR_NAME` is empty), see "Reach and money" |
+| `MEDIA_KIT_DAYS` | optional – `7`: how often the media kit is rebuilt and sent to you (`0` = off) |
+| `INSTAGRAM_HANDLE` | optional – `@the.beyond.known`: shown on slides, in captions and in the media kit |
+| `TIMEZONE`, `PRIMARY_CHANNEL`, `TELEGRAM_CHANNELS`, `RSS_FEEDS`, `MIN_BRAND_FIT` | optional overrides |
 | `MEDIA_BACKEND` (`supabase`/`cloudinary`/`s3`), `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `S3_*` | optional |
-| `GEMINI_DAILY_REQUEST_LIMIT`, `IG_DAILY_PUBLISH_LIMIT`, `ACTIONS_MONTHLY_MINUTES_BUDGET`, `STORAGE_MAX_BYTES`, `DB_MAX_BYTES` | optional guard overrides |
+| `GEMINI_DAILY_REQUEST_LIMIT`, `IG_DAILY_PUBLISH_LIMIT`, `IG_DAILY_STORY_LIMIT`, `ACTIONS_MONTHLY_MINUTES_BUDGET`, `STORAGE_MAX_BYTES`, `DB_MAX_BYTES` | optional guard overrides. `IG_DAILY_PUBLISH_LIMIT` now defaults to `2` (reel + carousel); **if it is set to `1` from before, delete it or set `2`**, otherwise only the reel is made |
 
 With the GitHub CLI (it prompts for the value, so it never appears in shell history):
 `gh secret set SUPABASE_SECRET_KEY -R gazzysoftwares/beyond-known`.
@@ -94,15 +105,19 @@ With the GitHub CLI (it prompts for the value, so it never appears in shell hist
 ## 3. Workflows
 
 - `.github/workflows/daily.yml`: runs at 04:25 UTC (09:55 IST: today's draft is made and reaches Telegram around 10:00 IST for
-  review), 13:23 UTC (18:53 IST: posts it if approved) and 15:47 UTC (21:17 IST: backup, posts a late
-  approval). Every run first publishes approved drafts, then makes today's draft if none exists; a run
-  with nothing to do exits in seconds. Also on **Run workflow** (manual dispatch) with `mode`:
+  review), 13:23 UTC (18:53 IST: posts the reel if the draft is approved) and 15:47 UTC (21:17 IST: posts
+  the carousel of the same story, 2 h 24 min later; or the reel of a late approval, whose carousel then
+  goes out with the next morning's run). Every run first publishes what is approved and due, then makes
+  today's draft if none exists; a run with nothing to do exits in seconds. No new cron is needed for
+  the second post or the weekly media kit, so the Cloudflare scheduler (`scheduler/`) is unchanged. Also on **Run workflow** (manual dispatch) with `mode`:
   - `sources`: lists the channels (including folder channels) and how many recent posts each has. No AI, no database.
   - `check`: validates the configuration, schema, database size and quotas. Generates nothing.
   - `check-media`: also uploads, verifies and deletes a tiny probe file in the media bucket.
   - `run`: the full daily job. Drafts (`output/`) are kept as a 3-day artifact for review. The optional
     `day` input (e.g. `2000-01-01`) runs against a test day instead of today; scheduled runs ignore it.
   - `telegram-setup`: connects the review bot (see "Telegram review" below).
+  - `media-kit`: builds the sponsor media kit now, sends it to your Telegram and saves it (it also runs
+    by itself every `MEDIA_KIT_DAYS`). The public run log shows only which sections were available.
 - Each new channel post is pinned (silently) and the previous one unpinned (`TELEGRAM_PIN=false` turns it off). The bot needs the "Edit messages of others" admin right in the channel; `telegram-setup` reports `can_pin`. `mode: pin-latest` pins the latest post by hand.
 - `.github/workflows/ci.yml`: offline unit tests plus a demo carousel/reel render on every push. Needs no secrets.
 
@@ -128,8 +143,11 @@ Supabase project from pausing.
 
 - **Telegram channel** (scihubAI-style): ONE image (the clean photo, or the reel) with an emoji + bold
   headline, a 1-2 sentence summary with key phrases in bold, linked sources, credits and the channel tag.
-- **Instagram**: emoji headline, 2-3 short lines, a question to invite comments, source names, credits,
-  a follow line and 3-5 hashtags. 5 slides with short text (heading <= 55, body <= 120 characters).
+- **Instagram**: emoji headline, the sponsor disclosure when there is a sponsor, 2-3 short lines, the
+  explainer points, a send/save line, a question to invite comments, one line pointing to the Telegram
+  channel, source names, credits, a follow line and 3-5 hashtags; never over 2,200 characters. The reel
+  and the carousel of one story share the caption. 5 slides with short text (heading <= 55, body <= 120
+  characters).
 - **Hashtags** (`hashtags.py`): built by code, not left to the AI. Each post gets 1-2 story tags from the
   writer (the named subject, cleaned to CamelCase), 2 niche tags from a curated per-category vocabulary
   (rotated by story so posts don't repeat one block) and the category's broad tag: 3-5 in total, which is
@@ -143,8 +161,9 @@ Supabase project from pausing.
   rule, body, progress footer) in three layouts: a colour photo panel, a full-bleed duotone crop, and a
   giant stat lock-up whenever the heading contains a number (only the heading's own words are shown).
   Each slide uses a different crop of the cover photo; film grain and a vignette tie them together. The
-  end slide asks for send/save/follow. Over-long text shrinks, then is cut with an ellipsis: it never
-  fails the run.
+  end slide asks for send/save/follow, points to the Telegram channel when one is set, and shows a small
+  "PRESENTED BY" in the footer when the story has a sponsor. Over-long text shrinks, then is cut with an
+  ellipsis: it never fails the run.
 - **Reel** (`design.py`, 1080x1920, 30 fps, 10-16 s): the soundtrack is chosen and analysed FIRST
   (`music.analyse`: tempo, beat positions and the strongest stretch, with FFmpeg and plain Python, no
   extra dependency). The reel is then cut to that beat grid: every cut starts on a beat and lasts a whole
@@ -163,6 +182,75 @@ Supabase project from pausing.
   studio-grade Unsplash/Pixabay photo the AI judge accepts (when those keys are set), otherwise an
   original AI illustration (labelled "AI illustration" on the cover and in the caption), otherwise the best
   stock photo. Needs the `CF_API_TOKEN` secret (Workers AI permission) and the `CF_ACCOUNT_ID` variable.
+
+### Reach and money
+
+**One story, two posts.** With `CONTENT_FORMAT=both` (default) the approved draft is rendered as a reel
+and as a carousel in the same run: one story, one fact-check, one review, no extra AI call. One tap on
+Approve covers both; the review shows the reel, then the slides. The reel is posted at the first run
+after the approval (reels are shown to people who don't follow the account). The carousel is posted by
+a later run, at least `POST_GAP_MINUTES` (120) after the reel's stored publish time, so a backup or
+manual run minutes later cannot stack them. Both posts live in the day's one job: each format's media
+id and time are written to `package.posts` the moment it is live, the job stays `approved` until the
+last one is out, and a format recorded there is never posted again. If the carousel can't be posted
+before the posting window closes, the day is finished as `published` with what is live (never
+`failed` or `expired`, which would let the day be drafted again or lose its insights). Without FFmpeg,
+or if the reel fails to render, the day is a carousel only. **No database migration is needed**: the
+new state lives in existing jsonb columns (`package`, `media_urls`), and the media kit in `bk_settings`.
+
+**Story share** (`IG_STORIES`, on). Right after a feed post is recorded, the same uploaded file is
+published as a Story (`media_type=STORIES`: the reel's video, or the carousel's cover), so followers see
+it in the Stories tray. It needs no extra permission. A failure is logged as a warning and changes
+nothing about the feed post. Stories count toward Instagram's `content_publishing_limit`, so a Story is
+only made while that limit still has room for the story's remaining feed post, and Stories have their
+own daily counter (`IG_DAILY_STORY_LIMIT`, 2): they never use a feed slot. Stories can't carry link
+stickers through the API.
+
+**First comment** (`IG_SEED_COMMENT`, on). The draft's `question` is posted as the account's own first
+comment (`POST /{media-id}/comments`) to start replies. It needs `instagram_business_manage_comments`
+(Instagram login) or `instagram_manage_comments` (Facebook login); without it the step is skipped with
+one info line. Story and comment run once, in the run that published the post, never from a retry or a
+reconcile, so neither can repeat.
+
+**Trial reels** (`IG_TRIAL_REELS`, off). Meta's publishing API accepts `trial_params` on a reel
+container: the reel is shown to non-followers only until it "graduates" (`manual`: you do it in the
+app; `auto`: Instagram does it if the reel performs well, `SS_PERFORMANCE`). Off by default: with it
+on, followers don't see the reel (and its Story is skipped), so turn it on only as an experiment.
+
+**Telegram funnel.** The channel in `TELEGRAM_POST_CHAT_ID` is the audience the account owns (it does
+not depend on Instagram's algorithm). When it is set, every caption gets one short rotating line that
+points to the daily brief and its source links on Telegram, and the carousel's end slide and the reel's
+end card say the same in one small line. Instagram captions can't link, so the line says "link in
+bio": **put the channel's link (`https://t.me/<channel>`) in the Instagram bio**. `NEWSLETTER_URL` adds
+a sign-up link to the Telegram post and to the review message.
+
+**Sponsor slot.** Off until `SPONSOR_NAME` is set. Then, on every story except Health & Mind:
+- Instagram caption: `Sponsored by <name>: <SPONSOR_LINE>` directly under the headline (above the
+  "more" fold, not buried among hashtags);
+- Telegram post: `🤝 Sponsored by <name>: <line>`, with the name linked to `SPONSOR_URL`;
+- carousel end slide: a small `PRESENTED BY <NAME>` in the footer;
+- Instagram's own "Paid partnership" label is requested on the post (`is_paid_partnership`;
+  `SPONSOR_PAID_LABEL=false` to add it by hand). Instagram's branded-content rules require that label
+  on sponsored posts. If the account may not use it yet, the post still goes out with the caption
+  disclosure and the bot tells you to add the label in the app.
+The sponsor is added by code after the story is written and fact-checked and is never sent to the AI:
+it cannot influence the topic or the fact-check, and `editorial.md` is unchanged. It is never shown on
+Health & Mind stories, so nothing reads as a medical endorsement. The sponsor is saved in the draft
+when it is made, so what you approve is what posts. Disclosure law differs by country (in India, ASCI's
+influencer guidelines; in the US, the FTC's Endorsement Guides): keep the wording honest and visible.
+
+**Media kit.** Every `MEDIA_KIT_DAYS` (7) a daytime run gathers what sponsors ask for and sends it to
+your Telegram review chat: followers, 30-day reach and views (account insights), average reach and
+views per reel and per carousel and the saves+shares rate (from the stored post insights), the top
+posts with links, and followers by country, age and gender. The same data is saved as JSON in
+`bk_settings` under `media_kit`. Each section is fetched on its own: without the insights permission,
+or under 100 followers (Meta returns no audience data), that section is listed as "not available" and
+the rest is still sent.
+
+**What this does and doesn't do for income.** These pieces make the account ready to earn (an owned
+audience, an honest sponsor slot, numbers to show a sponsor). They don't create income by themselves:
+sponsors pay for reach and for saves and shares, so real money depends on the audience growing. A small
+account should expect small or no sponsorships until the media kit shows steady reach.
 
 ### Running without AI
 
@@ -197,6 +285,16 @@ marked failed and can never be approved; unanswered drafts expire after `REVIEW_
 3. Add the **Instagram** product → **API setup with Instagram business login** → **Generate token** next
    to your account (log in to Instagram). Dashboard tokens are long-lived (60 days). Posting only to
    your own account needs Standard Access, not App Review.
+   Permissions to tick when generating the token (regenerate it after adding one, then update the
+   `IG_ACCESS_TOKEN` secret):
+
+   | Permission (Instagram login / Facebook login) | Used for | Without it |
+   |---|---|---|
+   | `instagram_business_basic` / `instagram_basic` | account, followers | required |
+   | `instagram_business_content_publish` / `instagram_content_publish` | reels, carousels, Stories, trial reels | required |
+   | `instagram_business_manage_comments` / `instagram_manage_comments` | the first comment | skipped quietly |
+   | `instagram_business_manage_insights` / `instagram_manage_insights` | post insights, niche performance, media kit totals and audience | skipped; the media kit lists the sections as not available |
+
 4. Put the token in your local `.env` as `IG_ACCESS_TOKEN=` (or `gh secret set IG_ACCESS_TOKEN`).
 5. `IG_API_VERSION` is set to `v27.0`. Run the workflow with `mode: check`: the report shows your
    Instagram `user_id`, username and publishing limit; store it with
@@ -220,6 +318,13 @@ renewal keeps failing, the bot warns you on Telegram 10 days before expiry.
   dies there, the next run **reconciles** instead of re-posting. It asks Instagram for the container
   status: `PUBLISHED` → recorded as published; `FINISHED` → published once; `ERROR`/`EXPIRED` →
   marked failed (nothing was posted).
+- Two posts per day: formats post strictly in order (reel, then carousel), so the saved container
+  always belongs to the first format not yet recorded in `package.posts`. After a reconciled reel the
+  job goes back to `approved` (lease cleared) and a later run posts the carousel. If the carousel's
+  container is `ERROR`/`EXPIRED` while the reel is live, the day is finished as `published` and you are
+  told; it is never marked `failed`, because a failed day can be drafted again. Each post charges one
+  slot of `IG_DAILY_PUBLISH_LIMIT` (2) on the draft's own day, once. The Story and the first comment
+  are never retried or reconciled.
 - Manual reset (only after checking Instagram): in the SQL editor,
   `update bk_jobs set status='failed', attempts=0 where day='YYYY-MM-DD';`
 
@@ -237,7 +342,8 @@ renewal keeps failing, the bot warns you on Telegram 10 days before expiry.
 | Guard | Default | Enforced by |
 |---|---|---|
 | AI requests per day, per provider (Pacific day for Gemini, UTC otherwise) | 20 (a run uses 2–3) | `bk_consume_quota` before every call |
-| Instagram `media_publish` per day | 1 | `bk_consume_quota` + Instagram `content_publishing_limit` |
+| Instagram feed posts per day | 2 (reel + carousel of one story) | `bk_consume_quota` + Instagram `content_publishing_limit` |
+| Instagram Stories per day | 2 (one per feed post), counted separately | `bk_consume_quota`; made only while Instagram's limit still has room for the pending feed post |
 | Actions minutes per month | 1,200 (runtime rounded up + 2 min setup). Expected use ≈ 330/month: three runs a day plus a once-a-day keepalive job (≈30 min/month, not counted by the guard) | checked before work starts |
 | Active temporary media | 500 MB | checked before upload |
 | Database size | 400 MB | `bk_db_size()` before work starts |
@@ -257,7 +363,7 @@ When a guard trips, the run stops with `QuotaExceeded` and resumes automatically
 | Telegram Bot API | Free | Webhook replies can carry one API call (used to answer the tap). [docs](https://core.telegram.org/bots/api#making-requests-when-getting-updates) |
 | Openverse API | No key needed; measured anonymous limits 100 requests/minute, 1,000/day (response headers, 2026-11-30) | Up to 3 searches per draft (2–3 AI-suggested queries); candidates are ranked by title/tag match to the story, then the AI picks one (Gemini sees thumbnails) or rejects all, in which case the built-in artwork is used. Only `cc0`, `pdm` and `by` licences are requested; the credit goes on the cover slide and in the caption. |
 | Reel music | 1) a curated library of 42 Kevin MacLeod tracks on Wikimedia Commons (`music_library.json`, CC BY 3.0, credited), each with its measured tempo (`bpm`) and beat clarity (`pulse`, 0-1). Tracks are matched to the story's mood and niche, then ranked for energy and above all a clear beat; sleepy tracks (energy 1) are never used outside Health & Mind, and recent tracks aren't repeated. The reel is cut to the chosen track's beat and starts on a strong beat of its most energetic stretch. 2) otherwise Openverse audio search (Freesound/Wikimedia, CC0/CC BY). 3) otherwise an original generated pulse bed (kick, hats, bass, arpeggio at exactly 120 BPM, which is also the reel's default grid). Open-search results are ranked up for drive words (beat, driving, upbeat...) and down for ambient/calm ones. Every reel has audio, loudness-normalised in two passes to -14 LUFS (one fixed gain, so the track keeps its punch), with a 30 ms fade in and a short fade out. Instagram's own trending-music library can't be used through the API, and uploading copyrighted songs gets reels muted. |
-| Instagram API | 100 API-published posts per rolling 24 h (the carousel section of the same page says 50) | `content_publishing_limit` is checked before every publish. [docs](https://developers.facebook.com/docs/instagram-platform/content-publishing/) |
+| Instagram API | 100 API-published posts per rolling 24 h (the carousel section of the same page and the limit's reference page say 50); the limit counts published containers, so Stories count too. A normal day uses 4 (reel, carousel, two Stories) | `content_publishing_limit` is checked before every publish. [docs](https://developers.facebook.com/docs/instagram-platform/content-publishing/) |
 | Vercel Hobby / Netlify Free | Optional dashboard hosting only | Vercel Hobby has historically been limited to personal, non-commercial use; the current Hobby page did not state this, so treat it as unconfirmed and check before commercial use. Netlify Free: 300 credits; commercial use and overage behaviour not confirmed. |
 
 ## 7. Optional pieces
