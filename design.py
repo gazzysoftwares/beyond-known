@@ -746,9 +746,7 @@ def _voiced_frames(p):
         for f0, sprite, x, y, landed in mine:
             age = g - f0
             if landed or age < 0: continue
-            z = (SETTLE if k == 0 else SLAM)[age]
-            big = sprite.resize((max(1, round(sprite.width * z)), max(1, round(sprite.height * z))), Image.BICUBIC)
-            _stamp(im, big, x - (big.width - sprite.width) / 2, y - (big.height - sprite.height) / 2)
+            _pop(im, sprite, x, y, (SETTLE if k == 0 else SLAM)[age], k == 0)
         yield im
 
 
@@ -847,6 +845,19 @@ def _stamp(im, sprite, x, y):
     if box[2] > box[0] and box[3] > box[1]: im.alpha_composite(sprite, (max(0, x), max(0, y)), box)
 
 
+def pop_box(sprite_w, sprite_h, x, y, z, centred):
+    """Where a word lands while it pops (scale z). A landing word grows from its LEFT edge, into the empty space
+    where the next word will appear, so it never covers the word before it ("THESETTINGS" for a frame); the
+    hook, already whole on screen, settles around its centre. Returns (x, y, w, h)."""
+    w, h = max(1, round(sprite_w * z)), max(1, round(sprite_h * z))
+    return (x - (w - sprite_w) / 2 if centred else x), y - (h - sprite_h) / 2, w, h
+
+
+def _pop(im, sprite, x, y, z, centred):
+    bx, by, w, h = pop_box(sprite.width, sprite.height, x, y, z, centred)
+    _stamp(im, sprite.resize((w, h), Image.BICUBIC), bx, by)
+
+
 def _sprites(p):
     """Everything that lands, as (frame, beat, sprite, x, y in the strip): cut out once, animated per frame."""
     out = []
@@ -881,9 +892,7 @@ def frames(p):
             for f0, _, sprite, x, y, landed in mine:
                 age = g - f0
                 if landed or age < 0: continue
-                z = (SETTLE if k == 0 else SLAM)[age]
-                big = sprite.resize((max(1, round(sprite.width * z)), max(1, round(sprite.height * z))), Image.BICUBIC)
-                _stamp(im, big, x - (big.width - sprite.width) / 2, y - (big.height - sprite.height) / 2)
+                _pop(im, sprite, x, y, (SETTLE if k == 0 else SLAM)[age], k == 0)
             yield im
 
 

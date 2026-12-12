@@ -733,6 +733,16 @@ class CoverPolicyTests(unittest.TestCase):
             self.assertIs(main.images.best_cover(['q'], 't', category='AI', prompt='p'), stock)  # not configured: photos as before
 
 
+class CaptionPopTests(unittest.TestCase):
+    def test_landing_word_never_grows_over_the_word_before_it(self):
+        for z in main.design.SLAM:
+            bx, by, w, h = main.design.pop_box(200, 80, 500, 300, z, centred=False)
+            self.assertEqual(bx, 500)  # left edge fixed: the gap to the previous word stays
+            self.assertAlmostEqual(by + h / 2, 340, delta=1)
+        bx, _, w, _ = main.design.pop_box(200, 80, 500, 300, 1.1, centred=True)
+        self.assertAlmostEqual(bx + w / 2, 600, delta=1)  # the hook settles around its centre
+
+
 class CreditSanitisingTests(unittest.TestCase):
     def test_third_party_metadata_cannot_inject_mentions_tags_or_links(self):
         r = {'title': 'Calm #ad loop @spammer', 'creator': 'DJ @promo visit https://evil.example/x or bit.ly/abc #follow', 'license': 'by',
