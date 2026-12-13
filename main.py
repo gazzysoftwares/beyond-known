@@ -1158,9 +1158,11 @@ def upload(st, host, day, paths):
 CATEGORIES=['Space','Physics','Biology','Health & Mind','Earth & Climate','Math','AI','Technology','Cybersecurity']
 SPONSOR_CATEGORIES={c.casefold() for c in CATEGORIES if c!=NO_SPONSOR}  # the only stories that may carry a sponsor
 def post_score(m):
-    """One number per post from Instagram insights: saves, shares and reposts count most because they spread a post."""
+    """Comparable per-reach spread score, so large accounts or formats do not win on raw volume alone."""
     n=lambda k: m.get(k) if isinstance(m.get(k),(int,float)) else 0
-    return n('reach') + 10*(n('shares')+n('saved')+n('reposts')) + 3*(n('comments') or n('comments_count')) + (n('likes') or n('like_count'))
+    reach=n('reach')
+    if reach<=0: return 0
+    return 100*(10*(n('shares')+n('saved')+n('reposts')) + 3*(n('comments') or n('comments_count')) + (n('likes') or n('like_count')))/reach
 
 def creative_feedback(posts):
     """Compact, format-specific Instagram guidance. Require three measured posts before suggesting a pattern."""
@@ -1235,18 +1237,20 @@ def creative_feedback(posts):
     return guidance
 
 def performance(st):
-    """What is working on the account: average score per niche over PERFORMANCE_DAYS, and a lift
-    (niche average / account average). A niche with lift >= VIRAL_LIFT is treated as going viral."""
+    """What is working: per-reach spread scores averaged equally across a story's available formats.
+    A niche lift compares its average to the account average; it is a directional signal, not causation."""
     try: posts=st.post_performance((now().date()-dt.timedelta(days=limit('PERFORMANCE_DAYS',45))).isoformat())
     except Exception as e: LOG.warning('Performance data unavailable (%s)',e); return None
     measured_posts=posts
     stories={}
-    for p in (dict(p,score=post_score(p.get('metrics') or {})) for p in measured_posts):
-        # One story can be two posts (reel + carousel). It counts once, by its better post, so a single
-        # story can't look like a trend and old one-post days stay comparable.
-        k=str(p.get('day'))
-        if k not in stories or p['score']>stories[k]['score']: stories[k]=p
-    posts=list(stories.values())
+    for row in measured_posts:
+        p=dict(row,score=post_score(row.get('metrics') or {}))
+        # A story may have a Reel and a carousel. Average their per-reach scores so its larger-reach
+        # format cannot erase the other one; category comparisons then use one score per story.
+        key=str(p.get('day'));fmt=post_format(p)
+        story=stories.setdefault(key,{'row':p,'formats':{}})
+        if p['score']>story['formats'].get(fmt,-1): story['formats'][fmt]=p['score']
+    posts=[dict(s['row'],score=sum(s['formats'].values())/len(s['formats'])) for s in stories.values() if s['formats']]
     if len(posts)<3: return None  # too little data to call anything a trend
     avg=sum(p['score'] for p in posts)/len(posts) or 1
     by={}
@@ -1369,6 +1373,20 @@ def collect_comment_digest(st):
         # A bounded cache avoids persisting comments or growing settings indefinitely.
         if len(seen_state)>250: seen_state=dict(list(seen_state.items())[-250:])
         st.set_setting(state_key,json.dumps(seen_state,separators=(',',':')))
+
+def collect_daily_feedback(st):
+    """Collect recent post insights and comments once per account-local day, even if drafting is skipped."""
+    if not ig_configured(): return
+    day=now().date().isoformat()
+    for key,collector,label in (('ig_analytics_collected_day',collect_analytics,'post insights'),
+                                ('ig_comments_collected_day',collect_comment_digest,'comment digest')):
+        if label=='comment digest' and quiet_hours(): continue  # don't send a Telegram digest during quiet hours
+        if (st.get_setting(key) or {}).get('value')==day: continue
+        try:
+            collector(st)
+            st.set_setting(key,day)
+        except Exception as e:
+            LOG.warning('Daily %s collection skipped (%s)',label,type(e).__name__)
 
 def post_format(row):
     """reel or carousel for one analytics row (saved with the metrics; older rows fall back to the job's format)."""
@@ -1984,6 +2002,7 @@ def daily(force_format=None):
                 cleanup_media(st,host,older_than=state_store.utcnow()-dt.timedelta(hours=limit('MEDIA_RETENTION_HOURS',24)),keep_days=pending)
             except Exception as e: LOG.warning('Stale media cleanup failed: %s',e)
         if publish_approved(st,host,run_id,now().date().isoformat()): outcome='published'
+        collect_daily_feedback(st)
         try: collect_growth_snapshot(st)
         except Exception as e: LOG.info('Instagram follower snapshot unavailable (%s)',e)
         weekly_media_kit(st)
@@ -2091,10 +2110,6 @@ def daily(force_format=None):
             LOG.error('Stopped safely: %s',e)
             review.notify(f'⚠️ Beyond Known run for {day} stopped: {err}'[:400])
             raise
-        try: collect_analytics(st)
-        except Exception as e: LOG.warning('Analytics skipped: %s',e)
-        try: collect_comment_digest(st)
-        except Exception as e: LOG.warning('Instagram comment digest skipped: %s',e)
     finally:
         seconds=int(time.monotonic()-started)
         try:

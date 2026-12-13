@@ -34,7 +34,10 @@ carousels include post-attributed profile visits and follows when supported. Dai
 account profile visits/link taps feed the weekly media kit. The follower snapshots contain only daily
 account counts and are retained for 90 days. Reel and carousel results stay separate, and this adds no
 model call. Instagram insights can be delayed up to 48 hours; a missing metric means unavailable data,
-not zero.
+not zero. Niche steering compares interactions per reach and averages a story's available Reel and
+carousel results so raw reach or one format cannot dominate. Recent post insights and the private comment
+digest are collected at most once per account-local day before drafting, including on no-draft days;
+comment digests stay out of configured quiet hours.
 
 ## 1. Supabase
 

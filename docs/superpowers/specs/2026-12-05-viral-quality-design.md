@@ -1,5 +1,13 @@
 # Viral quality: writing, reels, visuals, music, measurement
 
+> **Implementation update (13 Dec 2026):** This is the original design record, not the current runtime
+> contract. The shipped narrated Reel is typically 15–25 seconds; its spoken narration stays in audio,
+> while concise, fact-checked editorial beats appear at sentence turns. The ending is a factual payoff /
+> loop, not a follow-request line. See `README.md` for current behavior and `DEPLOYMENT.md` for live
+> settings. Performance guidance is format-specific and directional; it must not treat one Reel and one
+> carousel as independent evidence for a story-level niche trend. Niche scores use per-reach engagement
+> and average the available formats within each story; creative guidance remains split by format.
+
 **Goal:** turn each daily post from an accurate newswire summary into one people stop for, finish,
 save and send to a friend, while staying the account that gets the facts right. The user handed
 every call to Claude ("think like a pro creator / strategist and decide").
