@@ -67,7 +67,7 @@ function same(a: string, b: string): boolean {
 Deno.serve(async (req) => {
   if (req.method !== "POST") return new Response("ok");
   const secret = Deno.env.get("TELEGRAM_WEBHOOK_SECRET") ?? "";
-  if (!same(req.headers.get("x-telegram-bot-api-secret-token") ?? "", secret)) {
+  if (!secret || !same(req.headers.get("x-telegram-bot-api-secret-token") ?? "", secret)) {
     return new Response("forbidden", { status: 403 });
   }
   let update: any;

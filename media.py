@@ -109,7 +109,12 @@ class S3Media:
         return key, self.base + '/' + quote(key)
 
     def delete(self, keys):
-        if keys: self.client.delete_objects(Bucket=self.bucket, Delete={'Objects': [{'Key': k} for k in keys]})
+        if keys:
+            result = self.client.delete_objects(Bucket=self.bucket, Delete={'Objects': [{'Key': k} for k in keys]})
+            errors = result.get('Errors') or []
+            if errors:
+                details = ', '.join(f"{item.get('Key', '?')}: {item.get('Message', item.get('Code', 'delete failed'))}" for item in errors)
+                raise RuntimeError(f'S3 failed to delete {len(errors)} object(s): {details}')
 
 
 def new_key(day, path: Path): return f'beyond-known/{day}/{uuid.uuid4().hex}/{path.name}'

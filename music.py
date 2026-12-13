@@ -85,20 +85,29 @@ def candidates(moods, seconds):
 
 def download(url, folder):
     if urlparse(url).scheme != 'https' or urlparse(url).hostname not in HOSTS: raise ValueError('music host not allowed')
+    path = Path(folder) / ('music' + (Path(urlparse(url).path).suffix or '.mp3'))
     for attempt in range(2):
         r = requests.get(url, headers=UA, timeout=30, stream=True)
         if r.status_code not in (429, 503) or attempt: break
         r.close(); time.sleep(4)
-    with r:
-        r.raise_for_status()
-        if not r.headers.get('content-type', '').lower().startswith(('audio/', 'application/ogg', 'video/ogg')): raise ValueError('not an audio file')
-        path = Path(folder) / ('music' + (Path(urlparse(url).path).suffix or '.mp3'))
-        size = 0
-        with path.open('wb') as f:
-            for chunk in r.iter_content(65536):
-                size += len(chunk)
-                if size > MAX_BYTES: raise ValueError('music file too large')
-                f.write(chunk)
+    writing = False
+    try:
+        with r:
+            urls = [item.url for item in r.history] + [r.url]
+            if any(urlparse(u).scheme != 'https' or urlparse(u).hostname not in HOSTS for u in urls):
+                raise ValueError('music redirect host not allowed')
+            r.raise_for_status()
+            if not r.headers.get('content-type', '').lower().startswith(('audio/', 'application/ogg', 'video/ogg')): raise ValueError('not an audio file')
+            size = 0
+            with path.open('wb') as f:
+                writing = True
+                for chunk in r.iter_content(65536):
+                    size += len(chunk)
+                    if size > MAX_BYTES: raise ValueError('music file too large')
+                    f.write(chunk)
+    except Exception:
+        if writing: path.unlink(missing_ok=True)
+        raise
     return path
 
 

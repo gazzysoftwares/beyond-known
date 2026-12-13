@@ -242,6 +242,12 @@ def ai(prompt, data, small=None, images=None):
     """`small` is a reduced version of `data` for providers with small free limits (Groq: 8K tokens/min);
     Gemini always gets the full `data`. `images` ([(label, base64 JPEG)]) are shown to Gemini only; other
     providers decide from `data` alone."""
+    perf=data.get('performance') if isinstance(data,dict) else None
+    creative=perf.get('creative_guidance') if isinstance(perf,dict) else None
+    if creative:
+        prompt += (' Use performance.creative_guidance as directional Instagram evidence: for Reels, adapt the beat sequence of examples with higher watch time and lower first-three-second skips; '
+                   'for carousels, adapt the slide progression of examples with higher saves, shares, reposts, profile visits and follows per reach. These are small observational samples, not causal proof: do not copy a past hook, force a niche, '
+                   'or weaken evidence and accuracy rules. Adapt only the structure that fits today\'s well-supported story; if a format has no guidance, do not infer a winning pattern.')
     providers=[p for p in ai_providers() if all(ai_config(p)[2:]) and not (p=='gemini' and RUN.get('gemini_down'))]
     if not providers: raise RuntimeError('Configure an AI provider: GEMINI_API_KEY (free tier) or AI_BASE_URL+AI_API_KEY+AI_MODEL')
     errors=[];capped=0
@@ -935,6 +941,17 @@ def ai_label(p, part):
     it to be added by hand in the app)."""
     return {'is_ai_generated':'true'} if part=='reel' and (p.get('voice') or {}).get('ai') and on('IG_AI_LABEL') else {}
 
+def unsupported_ai_label_parameter(error):
+    """Only retry without the AI label when Meta specifically rejects that parameter.
+
+    Permission errors (notably code 10) and media processing failures are not evidence that the
+    parameter is unsupported. Retrying those requests without the disclosure is both ineffective
+    and unsafe.
+    """
+    msg=str(error).casefold()
+    return (isinstance(error,IGError) and error.code==100 and 'is_ai_generated' in msg and
+            any(term in msg for term in ('unsupported','unknown','not supported','invalid parameter')))
+
 def create_container(urls,fmt,cap,partner=None,label=None):
     user=env('IG_USER_ID')
     if not user.isdigit(): raise RuntimeError('Set numeric IG_USER_ID')
@@ -951,12 +968,16 @@ def create_container(urls,fmt,cap,partner=None,label=None):
     def make(extra):
         cid=ig('POST',user+'/media',{**params,**extra})['id'];wait_container(cid);return cid
     if label:
-        # `label` asks for the AI info label on a narrated reel. If Instagram refuses the parameter the reel
-        # still posts (the caption credits the AI voice) and the owner is told to add the label by hand.
+        # Retry without the label only when Meta explicitly says the parameter is unsupported. A permission
+        # denial or a processing failure must not trigger an unlabelled retry.
         try: return make({**(partner or {}),**label})
-        except RuntimeError as e:
-            LOG.warning('Instagram did not accept the AI label (%s); creating the post without it',e)
-            review.notify('⚠️ Instagram did not accept the "AI info" label on today\'s narrated reel. The caption still says the voice is AI-generated; add the label by hand in the app (Edit > AI label).')
+        except IGError as e:
+            if not unsupported_ai_label_parameter(e):
+                if e.permission:
+                    review.notify('⚠️ Instagram denied permission while creating today\'s AI-labelled reel. Check that the Meta app and IG_ACCESS_TOKEN have Instagram content-publishing access, then regenerate the token. The reel was not retried without its AI label.')
+                raise
+            LOG.warning('Instagram does not support the is_ai_generated parameter (%s); retrying without it',e)
+            review.notify('⚠️ This Instagram API version rejected the "AI info" parameter on today\'s narrated reel. It will retry without the parameter; the caption still discloses the AI voice. Add Instagram\'s AI label by hand after publishing.')
     if partner:
         # `partner` asks for Instagram's paid-partnership label on a sponsored post. An account that may not
         # use it (refused at once, or the container fails in processing) still posts: the caption carries the
@@ -1035,9 +1056,10 @@ def share_story(st, day, part, urls, pending=0, label=None):
         if not st.consume_quota('ig:'+day,'ig_story',1,limit('IG_DAILY_STORY_LIMIT',2)): LOG.info('Story skipped: IG_DAILY_STORY_LIMIT reached for %s',day);return ''
         story={'media_type':'STORIES',('video_url' if part=='reel' else 'image_url'):urls[0]}
         try: cid=ig('POST',env('IG_USER_ID')+'/media',{**story,**(label or {})})['id']  # a narrated reel keeps its AI label as a Story
-        except RuntimeError:
-            if not label: raise
-            LOG.info('The Story did not take the AI label; sharing it without');cid=ig('POST',env('IG_USER_ID')+'/media',story)['id']
+        except IGError as e:
+            if not label or not unsupported_ai_label_parameter(e): raise
+            LOG.info('Instagram does not support the AI label on this Story; retrying without the parameter')
+            cid=ig('POST',env('IG_USER_ID')+'/media',story)['id']
         wait_container(cid,120);sid=str(publish_container(cid))
         LOG.info('Shared the %s of %s as a Story (%s)',part,day,sid);return sid
     except Exception as e: LOG.warning('Story for the %s of %s skipped (the feed post is not affected): %s',part,day,e);return ''
@@ -1136,17 +1158,90 @@ def upload(st, host, day, paths):
 CATEGORIES=['Space','Physics','Biology','Health & Mind','Earth & Climate','Math','AI','Technology','Cybersecurity']
 SPONSOR_CATEGORIES={c.casefold() for c in CATEGORIES if c!=NO_SPONSOR}  # the only stories that may carry a sponsor
 def post_score(m):
-    """One number per post from Instagram insights: shares and saves count most because they spread a post."""
+    """One number per post from Instagram insights: saves, shares and reposts count most because they spread a post."""
     n=lambda k: m.get(k) if isinstance(m.get(k),(int,float)) else 0
-    return n('reach') + 10*(n('shares')+n('saved')) + 3*(n('comments') or n('comments_count')) + (n('likes') or n('like_count'))
+    return n('reach') + 10*(n('shares')+n('saved')+n('reposts')) + 3*(n('comments') or n('comments_count')) + (n('likes') or n('like_count'))
+
+def creative_feedback(posts):
+    """Compact, format-specific Instagram guidance. Require three measured posts before suggesting a pattern."""
+    def number(value): return value if isinstance(value,(int,float)) and not isinstance(value,bool) else None
+    groups={'reel':[],'carousel':[]}
+    for p in posts:
+        m=p.get('metrics') or {}
+        fmt=m.get('format') if m.get('format') in groups else p.get('format')
+        reach=number(m.get('reach'))
+        if fmt not in groups or not reach or reach<=0: continue
+        saves,shares,reposts=number(m.get('saved')),number(m.get('shares')),number(m.get('reposts'))
+        row={'hook':clip(str(p.get('hook') or ''),70),
+             'saves_shares_reposts_per_reach_pct':round(100*(saves+shares+reposts)/reach,2) if None not in (saves,shares,reposts) else None}
+        beats=p.get('reel_beats') or []
+        if isinstance(beats,list): row['beats']=[clip(str(x),48) for x in beats[:5] if str(x).strip()]
+        slides=p.get('slide_sequence') or []
+        if isinstance(slides,list): row['slide_sequence']=[clip(str(x),55) for x in slides[:5] if str(x).strip()]
+        if fmt=='reel':
+            row['watch_time_api_value']=number(m.get('ig_reels_avg_watch_time'))
+            row['first_3s_skip_rate_pct']=number(m.get('reels_skip_rate'))
+        if fmt=='carousel':
+            visits, follows = number(m.get('profile_visits')), number(m.get('follows'))
+            row['profile_visits_per_reach_pct']=round(100*visits/reach,2) if visits is not None else None
+            row['follows_per_reach_pct']=round(100*follows/reach,2) if follows is not None else None
+            row['follows_per_profile_visit_pct']=round(100*follows/visits,2) if follows is not None and visits else None
+        groups[fmt].append(row)
+    guidance={}
+    for fmt,items in groups.items():
+        if len(items)<3: continue
+        examples=[]
+        for x in items:
+            if not x['hook']: continue
+            example={'hook':x['hook'],'saves_shares_reposts_per_reach_pct':x['saves_shares_reposts_per_reach_pct']}
+            if fmt=='reel' and x.get('beats'): example['beats']=x['beats']
+            if fmt=='carousel' and x.get('slide_sequence'): example['slide_sequence']=x['slide_sequence']
+            if fmt=='reel':
+                for key in ('watch_time_api_value','first_3s_skip_rate_pct'):
+                    if x.get(key) is not None: example[key]=x[key]
+            if fmt=='carousel':
+                for key in ('profile_visits_per_reach_pct','follows_per_reach_pct','follows_per_profile_visit_pct'):
+                    if x.get(key) is not None: example[key]=x[key]
+            examples.append(example)
+        rates=[x['saves_shares_reposts_per_reach_pct'] for x in items if x['saves_shares_reposts_per_reach_pct'] is not None]
+        section={'posts':len(items),
+                 'avg_saves_shares_reposts_per_reach_pct':round(sum(rates)/len(rates),2) if rates else None,
+                 'top_examples':sorted((x for x in examples if x['saves_shares_reposts_per_reach_pct'] is not None),key=lambda x:-x['saves_shares_reposts_per_reach_pct'])[:3]}
+        if fmt=='reel':
+            for key in ('watch_time_api_value','first_3s_skip_rate_pct'):
+                values=[x[key] for x in items if x.get(key) is not None]
+                if values: section['avg_'+key]=round(sum(values)/len(values),2)
+            for key,out_key,reverse in (('watch_time_api_value','top_watch_time_examples',True),
+                                        ('first_3s_skip_rate_pct','lowest_skip_examples',False)):
+                available=[x for x in items if x.get(key) is not None and x.get('hook')]
+                section[out_key]=[]
+                for x in sorted(available,key=lambda row:row[key],reverse=reverse)[:3]:
+                    example={'hook':x['hook'],key:x[key]}
+                    if x.get('beats'): example['beats']=x['beats']
+                    section[out_key].append(example)
+        if fmt=='carousel':
+            for key,out_key,reverse in (('profile_visits_per_reach_pct','top_profile_visit_examples',True),
+                                        ('follows_per_reach_pct','top_follow_conversion_examples',True),
+                                        ('follows_per_profile_visit_pct','top_profile_conversion_examples',True)):
+                values=[x[key] for x in items if x.get(key) is not None]
+                if values: section['avg_'+key]=round(sum(values)/len(values),2)
+                available=[x for x in items if x.get(key) is not None and x.get('hook')]
+                section[out_key]=[]
+                for x in sorted(available,key=lambda row:row[key],reverse=reverse)[:3]:
+                    example={'hook':x['hook'],key:x[key]}
+                    if x.get('slide_sequence'): example['slide_sequence']=x['slide_sequence']
+                    section[out_key].append(example)
+        guidance[fmt]=section
+    return guidance
 
 def performance(st):
     """What is working on the account: average score per niche over PERFORMANCE_DAYS, and a lift
     (niche average / account average). A niche with lift >= VIRAL_LIFT is treated as going viral."""
     try: posts=st.post_performance((now().date()-dt.timedelta(days=limit('PERFORMANCE_DAYS',45))).isoformat())
     except Exception as e: LOG.warning('Performance data unavailable (%s)',e); return None
+    measured_posts=posts
     stories={}
-    for p in (dict(p,score=post_score(p.get('metrics') or {})) for p in posts):
+    for p in (dict(p,score=post_score(p.get('metrics') or {})) for p in measured_posts):
         # One story can be two posts (reel + carousel). It counts once, by its better post, so a single
         # story can't look like a trend and old one-post days stay comparable.
         k=str(p.get('day'))
@@ -1161,12 +1256,17 @@ def performance(st):
     hot=[n['category'] for n in niches if n['posts']>=2 and n['lift']>=threshold]
     top=sorted(posts,key=lambda p:-p['score'])[:3]
     LOG.info('Performance over %s posts: %s; viral niches: %s',len(posts),', '.join(f"{n['category']} x{n['lift']}" for n in niches),hot or 'none')
-    return {'niches':niches,'viral_niches':hot,'top_posts':[{'topic':p['topic'],'category':p['category'],'lift':round(p['score']/avg,2)} for p in top]}
+    return {'niches':niches,'viral_niches':hot,'top_posts':[{'topic':p['topic'],'category':p['category'],'lift':round(p['score']/avg,2)} for p in top],
+            'creative_guidance':creative_feedback(measured_posts)}
 
-def insights(mid):
+def insights(mid, part=''):
     """Instagram insights for one post. Meta rejects the whole request when one metric doesn't apply
-    to the media type, so on failure each metric is asked for alone and the ones that work are kept."""
-    names=[m for m in env('IG_INSIGHT_METRICS','reach,likes,comments,saved,shares,views,total_interactions').split(',') if m.strip()]
+    to the media type, so format-specific metrics are only requested for compatible media, then on
+    failure each metric is asked for alone and the ones that work are kept."""
+    names=[m for m in env('IG_INSIGHT_METRICS','reach,likes,comments,saved,shares,reposts,views,total_interactions').split(',') if m.strip()]
+    if part=='reel': names.extend(m for m in env('IG_REEL_INSIGHT_METRICS','ig_reels_avg_watch_time,ig_reels_video_view_total_time,reels_skip_rate').split(',') if m.strip())
+    if part=='carousel': names.extend(m for m in env('IG_CAROUSEL_INSIGHT_METRICS','follows,profile_visits,profile_activity').split(',') if m.strip())
+    names=list(dict.fromkeys(names))
     read=lambda resp:{m['name']:(m.get('values') or [{}])[0].get('value') for m in resp.get('data',[])}
     try: return read(ig('GET',mid+'/insights',{'metric':','.join(names)}))
     except RuntimeError as e: LOG.info('Insights for %s in one request failed (%s); asking per metric',mid,e)
@@ -1186,10 +1286,89 @@ def collect_analytics(st):
             mid=str((post or {}).get('media') or '')
             if not mid.isdigit(): continue
             try:
-                metrics=insights(mid)
+                metrics=insights(mid,part)
                 if not metrics: metrics=ig('GET',mid,{'fields':'like_count,comments_count'})
                 st.upsert_analytics(mid,str(job['day']),{**metrics,'format':part})  # the format travels with the numbers
             except Exception as e: LOG.warning('Analytics for %s unavailable (%s)',mid,e)
+
+def comment_reply_suggestion(comment, package):
+    """A free, deterministic reply draft based only on the comment type and approved post sources."""
+    text=' '.join(str(comment or '').split()).casefold()
+    sources=[clip(str(s.get('url') or ''),160) for s in (package.get('sources') or []) if isinstance(s,dict) and str(s.get('url') or '').startswith('https://')][:2]
+    if any(w in text for w in ('source','sources','link','reference','citation')):
+        return 'Our sources are in the caption' + (': ' + ' · '.join(sources) if sources else '.')
+    if any(w in text for w in ('wrong','false','incorrect','misleading','correction','not true')):
+        return 'Thanks for flagging this. We’ll review it against the cited sources and correct any error.'
+    if '?' in text or re.match(r'^(who|what|when|where|why|how|is|are|can|could|does|do|did|will|would)\b',text):
+        summary=' '.join(str(package.get('summary') or package.get('caption') or '').split())
+        return ('Thanks for asking. The post summary says: ' + clip(summary,170) +
+                ((' Sources: ' + ' · '.join(sources)) if sources else '')) if summary else 'Thanks for the question. Which part would you like us to clarify?'
+    if any(w in text for w in ('great','interesting','fascinating','love this','wow','thanks','thank you')):
+        return 'Thanks for reading! What detail stood out to you?'
+    return 'Thanks for weighing in. What source or detail should we look at next?'
+
+def collect_comment_digest(st):
+    """Collect new comments on recent posts via Instagram, send private Telegram reply drafts, never post them.
+
+    Seen comment IDs alone are stored in bk_settings/SQLite settings. The comment text is only sent to the
+    configured private Telegram admin chat. No AI or paid service is called for reply suggestions.
+    """
+    if not on('IG_COMMENT_DIGEST',True) or not ig_configured() or not review.configured(): return
+    days=limit('IG_COMMENT_DAYS',7)
+    if days<=0: return
+    state_key='ig_comment_seen';warning_key='ig_comment_permission_warned'
+    try: seen_state=json.loads((st.get_setting(state_key) or {}).get('value') or '{}')
+    except (ValueError,TypeError): seen_state={}
+    if not isinstance(seen_state,dict): seen_state={}
+    changed=False
+    for job in st.published_since((now().date()-dt.timedelta(days=days)).isoformat()):
+        package=job.get('package') or {}
+        for part,post in job_posts(job).items():
+            mid=str((post or {}).get('media') or '')
+            if not mid.isdigit(): continue
+            seen=[str(x) for x in seen_state.get(mid,[]) if str(x).isdigit()]
+            seen_set=set(seen);new=[];cursor=''
+            try:
+                for _ in range(4):  # comments are returned newest first, up to 50 per API page
+                    params={'fields':'id,text,timestamp,from','limit':50}
+                    if cursor: params['after']=cursor
+                    response=ig('GET',mid+'/comments',params)
+                    for c in response.get('data') or []:
+                        cid=str(c.get('id') or '')
+                        if not cid.isdigit() or cid in seen_set or cid==str((post or {}).get('comment') or ''): continue
+                        new.append(c)
+                        if len(new)>=5: break
+                    if len(new)>=5: break
+                    cursor=str((((response.get('paging') or {}).get('cursors') or {}).get('after')) or '')
+                    if not cursor or not response.get('data'): break
+            except IGError as e:
+                if e.permission:
+                    if not (st.get_setting(warning_key) or {}).get('value'):
+                        if review.notify('Instagram comment digest is waiting for the comments permission: instagram_business_manage_comments (Instagram Login) or instagram_manage_comments (Facebook Login). No comments were read or replied to.'):
+                            st.set_setting(warning_key,'true')
+                else: LOG.info('Comment digest for %s unavailable (%s)',mid,e)
+                continue
+            except Exception as e:
+                LOG.info('Comment digest for %s unavailable (%s)',mid,type(e).__name__);continue
+            if not new: continue
+            try: permalink=str(ig('GET',mid,{'fields':'permalink'}).get('permalink') or '')
+            except Exception: permalink=''
+            lines=[f"Instagram comments · {job.get('day')} · {part} · {package.get('topic') or job.get('topic') or 'post'}"]
+            if permalink: lines.append(permalink)
+            lines.append('Reply ideas only — nothing is posted automatically.')
+            for c in new:
+                author=((c.get('from') or {}).get('username') or 'viewer')
+                comment=' '.join(str(c.get('text') or '').split())
+                lines.extend(['',f"@{str(author).lstrip('@')[:48]}: {clip(comment,180)}",
+                              'Suggested reply: '+clip(comment_reply_suggestion(comment,package),220)])
+            if review.notify('\n'.join(lines)):
+                seen_state[mid]=(seen+[str(c.get('id')) for c in new if str(c.get('id') or '').isdigit()])[-300:]
+                changed=True
+                st.set_setting(warning_key,'')
+    if changed:
+        # A bounded cache avoids persisting comments or growing settings indefinitely.
+        if len(seen_state)>250: seen_state=dict(list(seen_state.items())[-250:])
+        st.set_setting(state_key,json.dumps(seen_state,separators=(',',':')))
 
 def post_format(row):
     """reel or carousel for one analytics row (saved with the metrics; older rows fall back to the job's format)."""
@@ -1197,20 +1376,57 @@ def post_format(row):
     return f if f in FORMATS else 'post'
 
 def account_totals(days=30):
-    """Account-level reach and views over the last `days` days (accounts reached and plays/impressions).
-    One request; each metric alone if Meta rejects the pair."""
+    """Account-level reach, views and profile conversion over the last `days` days."""
     until=int(time.time());base={'period':'day','metric_type':'total_value','since':until-days*86400,'until':until}
-    read=lambda resp:{m['name']:(m.get('total_value') or {}).get('value') for m in resp.get('data',[]) if isinstance((m.get('total_value') or {}).get('value'),(int,float))}
+    names=[m.strip() for m in env('IG_ACCOUNT_INSIGHT_METRICS','reach,views,profile_views,profile_links_taps').split(',') if m.strip()]
+    def read(resp):
+        out={}
+        for metric in resp.get('data') or []:
+            total=(metric.get('total_value') or {}).get('value')
+            vals=metric.get('values') or []
+            value=total if isinstance(total,(int,float)) and not isinstance(total,bool) else (vals[-1].get('value') if vals else None)
+            if isinstance(value,(int,float)) and not isinstance(value,bool): out[metric.get('name')]=value
+        return out
     path=env('IG_USER_ID')+'/insights'
-    try: out=read(ig('GET',path,{**base,'metric':'reach,views'}))
+    try: out=read(ig('GET',path,{**base,'metric':','.join(names)}))
     except RuntimeError:
         out={};last=None
-        for name in ('reach','views'):
+        for name in names:
             try: out.update(read(ig('GET',path,{**base,'metric':name})))
             except RuntimeError as e: last=e
         if not out and last: raise last
     if not out: raise RuntimeError('no account insights returned')
     return out
+
+def collect_growth_snapshot(st):
+    """Keep one lightweight, daily follower-count series using the Instagram account endpoint."""
+    if not ig_configured(): return
+    profile=ig('GET',env('IG_USER_ID'),{'fields':'followers_count'})
+    followers=profile.get('followers_count')
+    if not isinstance(followers,(int,float)) or isinstance(followers,bool): return
+    key='ig_growth_daily'
+    try: history=json.loads((st.get_setting(key) or {}).get('value') or '{}')
+    except (ValueError,TypeError): history={}
+    if not isinstance(history,dict): history={}
+    day=now().date().isoformat();row=history.get(day) if isinstance(history.get(day),dict) else {}
+    row.setdefault('first',int(followers));row['last']=int(followers);row['samples']=int(row.get('samples',0) or 0)+1
+    history[day]=row
+    cutoff=(now().date()-dt.timedelta(days=90)).isoformat()
+    history={k:v for k,v in history.items() if k>=cutoff and isinstance(v,dict)}
+    st.set_setting(key,json.dumps(history,separators=(',',':')))
+
+def growth_summary(st, days=7):
+    """Net follower change between the first and latest daily account snapshots in the window."""
+    try: history=json.loads((st.get_setting('ig_growth_daily') or {}).get('value') or '{}')
+    except (ValueError,TypeError): return None
+    if not isinstance(history,dict): return None
+    cutoff=(now().date()-dt.timedelta(days=days-1)).isoformat()
+    rows=[(day,row) for day,row in sorted(history.items()) if day>=cutoff and isinstance(row,dict)
+          and isinstance(row.get('first'),int) and isinstance(row.get('last'),int)]
+    if not rows: return None
+    first,last=rows[0][1]['first'],rows[-1][1]['last']
+    return {'window_days':days,'sampled_days':len(rows),'baseline_followers':first,'current_followers':last,
+            'net_followers':last-first,'net_growth_pct':round(100*(last-first)/first,2) if first else None}
 
 def audience(breakdown):
     """Followers by country, age or gender as {group: % of followers}, largest first (top 6). Meta returns
@@ -1228,17 +1444,51 @@ def audience(breakdown):
     return {k:round(100*v/total,1) for k,v in sorted(counts.items(),key=lambda kv:-kv[1])[:6]}
 
 def post_stats(st, days=30):
-    """What our own posts did, from the insights saved in the store: average reach per reel and per carousel,
-    the saves+shares rate (the signal sponsors and the algorithm both read) and the top posts."""
+    """Post reach, Reel retention, save/share rates and available profile conversion metrics by format."""
     rows=st.post_performance((now().date()-dt.timedelta(days=days)).isoformat())
     n=lambda m,k: m.get(k) if isinstance(m.get(k),(int,float)) and not isinstance(m.get(k),bool) else 0
     by={}
     for r in rows: by.setdefault(post_format(r),[]).append(r.get('metrics') or {})
-    reach=sum(n(r.get('metrics') or {},'reach') for r in rows);kept=sum(n(r.get('metrics') or {},'saved')+n(r.get('metrics') or {},'shares') for r in rows)
-    out={'posts':len(rows),'by_format':{f:{'posts':len(v),'avg_reach':round(sum(n(m,'reach') for m in v)/len(v)),'avg_views':round(sum(n(m,'views') for m in v)/len(v))} for f,v in sorted(by.items())},
-         'saves_shares_rate_pct':round(100*kept/reach,2) if reach else None,'top_posts':[]}
+    engaged_reach=engaged=0
+    for row in rows:
+        m=row.get('metrics') or {};r=n(m,'reach');values=[m.get(k) for k in ('saved','shares','reposts')]
+        if r>0 and all(isinstance(v,(int,float)) and not isinstance(v,bool) for v in values):
+            engaged_reach+=r;engaged+=sum(values)
+    def mean(items,key):
+        values=[m[key] for m in items if isinstance(m.get(key),(int,float)) and not isinstance(m.get(key),bool)]
+        return round(sum(values)/len(values),2) if values else None
+    by_format={}
+    for f,items in sorted(by.items()):
+        section={'posts':len(items),'avg_reach':round(sum(n(m,'reach') for m in items)/len(items)),
+                 'avg_views':mean(items,'views'),'avg_reposts':mean(items,'reposts')}
+        if f=='reel':
+            section['avg_watch_time_api_value']=mean(items,'ig_reels_avg_watch_time')
+            section['avg_first_3s_skip_rate_pct']=mean(items,'reels_skip_rate')
+        if f=='carousel':
+            section['avg_follows']=mean(items,'follows')
+            section['avg_profile_visits']=mean(items,'profile_visits')
+            section['avg_profile_activity_api_value']=mean(items,'profile_activity')
+            rates=[]
+            for m in items:
+                r,nf=n(m,'reach'),n(m,'follows')
+                if r>0 and isinstance(m.get('follows'),(int,float)) and not isinstance(m.get('follows'),bool): rates.append(100*nf/r)
+            section['follows_per_reach_pct']=round(sum(rates)/len(rates),2) if rates else None
+            rates=[]
+            for m in items:
+                r,pv=n(m,'reach'),n(m,'profile_visits')
+                if r>0 and isinstance(m.get('profile_visits'),(int,float)) and not isinstance(m.get('profile_visits'),bool): rates.append(100*pv/r)
+            section['profile_visits_per_reach_pct']=round(sum(rates)/len(rates),2) if rates else None
+            rates=[]
+            for m in items:
+                pv,nf=n(m,'profile_visits'),n(m,'follows')
+                if pv>0 and isinstance(m.get('profile_visits'),(int,float)) and isinstance(m.get('follows'),(int,float)): rates.append(100*nf/pv)
+            section['follows_per_profile_visit_pct']=round(sum(rates)/len(rates),2) if rates else None
+        by_format[f]=section
+    spread_rate=round(100*engaged/engaged_reach,2) if engaged_reach else None
+    out={'posts':len(rows),'by_format':by_format,
+         'saves_shares_rate_pct':spread_rate,'saves_shares_reposts_rate_pct':spread_rate,'top_posts':[]}
     for r in sorted(rows,key=lambda r:-post_score(r.get('metrics') or {}))[:3]:
-        m=r.get('metrics') or {};item={'topic':r.get('topic',''),'format':post_format(r),'day':str(r.get('day')),'reach':n(m,'reach'),'saves':n(m,'saved'),'shares':n(m,'shares')}
+        m=r.get('metrics') or {};item={'topic':r.get('topic',''),'format':post_format(r),'day':str(r.get('day')),'reach':n(m,'reach'),'saves':n(m,'saved'),'shares':n(m,'shares'),'reposts':n(m,'reposts')}
         try: item['url']=str(ig('GET',str(r.get('media_id')),{'fields':'permalink'}).get('permalink') or '') if str(r.get('media_id') or '').isdigit() else ''
         except Exception: item['url']=''
         out['top_posts'].append(item)
@@ -1251,10 +1501,10 @@ def kit_reason(name, e):
 
 def media_kit(st, send=True):
     """The numbers a sponsor asks for, gathered from Instagram's account insights and our own post
-    analytics: followers, 30-day reach and views, average reach per reel and per carousel, the
-    saves+shares rate, top posts and the audience by country, age and gender. Every section is fetched
-    on its own, so a missing permission or a small account only leaves that section out. The kit is
-    saved in the store (setting 'media_kit') and a summary goes to the owner on Telegram."""
+    analytics: followers and growth, 30-day reach/views/profile actions, per-format retention and
+    conversion, saves/shares/reposts, top posts and audience by country, age and gender.
+    Every section is fetched on its own, so a missing permission or a small account only leaves that
+    section out. The kit is saved in the store (setting 'media_kit') and a summary goes to Telegram."""
     kit={'generated_at':state_store.utcnow().isoformat(),'account':env('INSTAGRAM_HANDLE','@the.beyond.known'),'window_days':30,'unavailable':{}}
     def section(name,fn):
         try: kit[name]=fn()
@@ -1263,6 +1513,8 @@ def media_kit(st, send=True):
     section('profile',lambda:{k:v for k,v in ig('GET',env('IG_USER_ID'),{'fields':'username,followers_count,media_count'}).items() if k in ('username','followers_count','media_count')})
     section('totals',account_totals)
     section('posts',lambda:post_stats(st))
+    growth=growth_summary(st,7)
+    if growth: kit['growth']=growth
     aud={}
     for b in ('country','age','gender'):
         try: aud[b]=audience(b)
@@ -1281,11 +1533,30 @@ def media_kit_text(kit):
     lines=[f"📊 Beyond Known media kit · {kit.get('generated_at','')[:10]}",f"{kit.get('account','')} · last {kit.get('window_days',30)} days",'']
     if pr: lines.append(f"Followers: {num(pr.get('followers_count'))} · posts: {num(pr.get('media_count'))}")
     if tot: lines.append(f"Reach: {num(tot.get('reach'))} accounts · views: {num(tot.get('views'))}")
+    if tot.get('profile_views') is not None: lines.append(f"Profile visits: {num(tot.get('profile_views'))} · profile link taps: {num(tot.get('profile_links_taps'))}")
+    growth=kit.get('growth') or {}
+    if growth:
+        change=growth.get('net_followers')
+        lines.append(f"Follower trend ({growth.get('sampled_days')}/{growth.get('window_days')} days sampled): {num(growth.get('current_followers'))} current"+
+                     (f" · {change:+,} net ({growth.get('net_growth_pct')}%)" if isinstance(change,int) and growth.get('net_growth_pct') is not None else ' · collecting baseline'))
     for f,v in (ps.get('by_format') or {}).items():
-        lines.append(f"Average {f}: reach {num(v.get('avg_reach'))}, views {num(v.get('avg_views'))} ({v.get('posts')} posts)")
-    if ps.get('saves_shares_rate_pct') is not None: lines.append(f"Saves + shares: {ps['saves_shares_rate_pct']}% of reach")
+        lines.append(f"Average {f}: reach {num(v.get('avg_reach'))}, views {num(v.get('avg_views'))}, reposts {num(v.get('avg_reposts'))} ({v.get('posts')} posts)")
+        if f=='reel' and v.get('avg_watch_time_api_value') is not None:
+            lines.append(f"Average Reel watch time (Instagram API value): {num(v['avg_watch_time_api_value'])}")
+        if f=='reel' and v.get('avg_first_3s_skip_rate_pct') is not None:
+            lines.append(f"Average Reel first-3-second skip rate: {v['avg_first_3s_skip_rate_pct']}%")
+        if f=='carousel' and v.get('profile_visits_per_reach_pct') is not None:
+            lines.append(f"Carousel profile visits: {v['profile_visits_per_reach_pct']}% of reach")
+        if f=='carousel' and v.get('follows_per_reach_pct') is not None:
+            lines.append(f"Carousel follows: {v['follows_per_reach_pct']}% of reach")
+        if f=='carousel' and v.get('follows_per_profile_visit_pct') is not None:
+            lines.append(f"Carousel profile-visit-to-follow conversion: {v['follows_per_profile_visit_pct']}%")
+        if f=='carousel' and v.get('avg_profile_activity_api_value') is not None:
+            lines.append(f"Average carousel profile activity (API value): {num(v['avg_profile_activity_api_value'])}")
+    spread_rate=ps.get('saves_shares_reposts_rate_pct',ps.get('saves_shares_rate_pct'))
+    if spread_rate is not None: lines.append(f"Saves + shares + reposts: {spread_rate}% of reach")
     if ps.get('top_posts'):
-        lines+=['','Top posts:']+[f"{i}. {clip(t.get('topic',''),70)} ({t.get('format')}): reach {num(t.get('reach'))}, saves {num(t.get('saves'))}, shares {num(t.get('shares'))}"+(f"\n   {t['url']}" if t.get('url') else '') for i,t in enumerate(ps['top_posts'],1)]
+        lines+=['','Top posts:']+[f"{i}. {clip(t.get('topic',''),70)} ({t.get('format')}): reach {num(t.get('reach'))}, saves {num(t.get('saves'))}, shares {num(t.get('shares'))}, reposts {num(t.get('reposts'))}"+(f"\n   {t['url']}" if t.get('url') else '') for i,t in enumerate(ps['top_posts'],1)]
     elif 'posts' in kit: lines.append('No post insights saved yet for this period.')
     names={'country':'Countries','age':'Ages','gender':'Gender'}
     if aud: lines+=['','Audience (share of followers):']+[f"{names[b]}: "+', '.join(f'{k} {v}%' for k,v in aud[b].items()) for b in names if aud.get(b)]
@@ -1452,7 +1723,7 @@ NO_DRAFT_TODAY=('Editorial skip','Fact-check gate rejected','Brand fit below thr
 def review_deadline_from(created):
     """A draft stays approvable for REVIEW_HOURS, and always until the last publish run (15:47 UTC) of
     the next publishing day, so a draft made late (e.g. by the 21:17 IST run) isn't dead by morning."""
-    hours=created+dt.timedelta(hours=limit('REVIEW_HOURS',18))
+    hours=created+dt.timedelta(hours=limit('REVIEW_HOURS',36))
     last=created.replace(hour=16,minute=30,second=0,microsecond=0)  # just after the 15:47 UTC run
     while last<created+dt.timedelta(hours=6): last+=dt.timedelta(days=1)
     return max(hours,last)
@@ -1713,12 +1984,14 @@ def daily(force_format=None):
                 cleanup_media(st,host,older_than=state_store.utcnow()-dt.timedelta(hours=limit('MEDIA_RETENTION_HOURS',24)),keep_days=pending)
             except Exception as e: LOG.warning('Stale media cleanup failed: %s',e)
         if publish_approved(st,host,run_id,now().date().isoformat()): outcome='published'
+        try: collect_growth_snapshot(st)
+        except Exception as e: LOG.info('Instagram follower snapshot unavailable (%s)',e)
         weekly_media_kit(st)
         if quiet_hours() and not env('RUN_DAY'):  # a late-started run must not send a review message at 3 AM
             LOG.info('Quiet hours (%s, %s); no new draft now, the next daytime run makes it',env('QUIET_HOURS','23-8'),now().strftime('%H:%M %Z'))
             if outcome!='published': outcome='skipped'
             return
-        claim=st.claim(day,run_id,limit('LEASE_MINUTES',30)*60,limit('MAX_ATTEMPTS_PER_DAY',3))
+        claim=st.claim(day,run_id,limit('LEASE_MINUTES',30)*60,limit('MAX_ATTEMPTS_PER_DAY',2))
         if not claim.get('claimed'):
             LOG.info('Day %s already %s (attempt %s); no new draft',day,claim.get('status'),claim.get('attempts'))
             if outcome!='published': outcome='skipped'
@@ -1820,6 +2093,8 @@ def daily(force_format=None):
             raise
         try: collect_analytics(st)
         except Exception as e: LOG.warning('Analytics skipped: %s',e)
+        try: collect_comment_digest(st)
+        except Exception as e: LOG.warning('Instagram comment digest skipped: %s',e)
     finally:
         seconds=int(time.monotonic()-started)
         try:

@@ -27,6 +27,15 @@ GitHub Actions (cron 04:25 / 13:23 / 15:47 UTC + manual dispatch, 20-min timeout
 
 Local execution stays available: without Supabase settings the same code uses `state.sqlite3`.
 
+Performance feedback is directional, not a claim of causation. Once a format has at least three measured
+posts, the draft prompt receives that format's save/share rate and the best-performing factual hooks;
+Reels also include average watch time and first-three-second skip rate when Instagram returns them, while
+carousels include post-attributed profile visits and follows when supported. Daily follower snapshots and
+account profile visits/link taps feed the weekly media kit. The follower snapshots contain only daily
+account counts and are retained for 90 days. Reel and carousel results stay separate, and this adds no
+model call. Instagram insights can be delayed up to 48 hours; a missing metric means unavailable data,
+not zero.
+
 ## 1. Supabase
 
 The project **`beyond-known`** (ref `zojfhctgxhfeogpnzihk`, organization "gazzysoftwares's Org",
@@ -82,6 +91,8 @@ Repository → Settings → Secrets and variables → Actions.
 | `AI_BASE_URL`, `AI_MODEL` | `https://api.groq.com/openai/v1`, `openai/gpt-oss-120b` (already set; key in the `AI_API_KEY` secret) |
 | `AUTO_PUBLISH` | `false` until you have reviewed several drafts |
 | `IG_USER_ID`, `IG_API_VERSION` | from your Meta app |
+| `IG_INSIGHT_METRICS`, `IG_REEL_INSIGHT_METRICS` | optional API metrics stored with each post; the Reel metrics include average watch time and first-3-second skip rate |
+| `IG_CAROUSEL_INSIGHT_METRICS`, `IG_ACCOUNT_INSIGHT_METRICS` | optional per-post follows/profile actions and account profile visits/link taps for conversion tracking |
 | `TELEGRAM_POST_CHAT_ID` | optional – `@yourchannel` or `-100…` id: approved drafts are also posted to this Telegram channel (the bot must be a channel admin with "Post messages"; `telegram-setup` checks it) |
 | `CONTENT_MODE` | optional – `auto` (default: AI writes; if every AI provider is down or over its limit, a basic card is made instead), `ai` (never fall back), `basic` (never use AI: a "story of the day" card with the headline, a short quote from each of two sites and both links; needs no AI key) |
 | `REQUIRE_APPROVAL`, `REVIEW_HOURS`, `IMAGES` | optional – `true`, `36`, `true` |
@@ -98,6 +109,8 @@ Repository → Settings → Secrets and variables → Actions.
 | `IG_AI_LABEL` | optional – `true`: narrated reels are published with Instagram's "AI info" label; `false` = you add it by hand |
 | `POST_GAP_MINUTES` | optional – `120`: minimum time between the reel and the carousel of one story |
 | `IG_STORIES`, `IG_SEED_COMMENT` | optional – `true`, `true`: after each feed post, share it as a Story and post the draft's question as the first comment. Both are best effort and never fail a post; `false` switches one off |
+| `IG_COMMENT_DIGEST` | optional – `true`: send new Instagram comments to your private Telegram admin chat with local reply suggestions; suggestions are never posted automatically |
+| `IG_COMMENT_DAYS` | optional – `7`: number of days of recent Instagram posts to check for comments |
 | `IG_TRIAL_REELS` | optional – `off` (default), `manual` or `auto`: publish reels as trial reels (non-followers first) |
 | `FUNNEL` | optional – on by default when `TELEGRAM_POST_CHAT_ID` is set: captions and the end slide point to the Telegram channel ("link in bio"), the reel end card names it without those words (the reel also plays outside Instagram); `off` removes it |
 | `NEWSLETTER_URL` | optional – an https sign-up link, added to the Telegram channel post and shown in the review |
@@ -238,19 +251,19 @@ Supabase project from pausing.
     When every engine fails, or the audio's length is implausible for its word count, the reel is made as
     before: music only. The day never fails for the voice.
   - *Picture*: speech starts on frame 1 (leading silence is cut; audio that starts later than 0.3 s is
-    refused) while the hook stands whole on screen. After the opening sentence the script lands word by
-    word as it is spoken, up to four words to a page, inside the safe zones. Caption times are in the
-    package (`reel_voice.words`: word, start, end, highlighted). The edit (all in `design.py`):
-    - *Active word*: the word being spoken is lime and turns ivory when the next one lands (`design.lit`);
-      the writer's key phrases keep their lime marker. Words still slam in on their own frame.
-    - *Stat card*: a number that is spoken (highlighted by the writer, or any figure of two digits or
-      more; not a year, not "Artemis 3") gets the screen: the figure huge in lime, counting up to the exact
-      value in a quarter of a second, what it counts under it. At most two per reel.
+    refused) while the hook stands whole on screen. After the opening sentence, the reel shows the
+    separate `reel_beats` copy as complete, concise editorial statements, one beat per sentence turn.
+    It does not transcribe the voiceover line by line; the visual text adds the hook, reveal and payoff
+    while the voice carries the explanation. These beats are fact-checked with the rest of the draft,
+    and older drafts without them fall back to the timed transcript. Word timings remain in the package
+    (`reel_voice.words`: word, start, end, highlighted) for audio alignment. The edit (all in `design.py`):
+    - *Text beats*: the hook appears on frame 1; each later beat arrives as a single readable phrase,
+      with the writer's marked words on a lime highlight. The camera punches in on key phrases.
     - *First second*: the picture snaps out from a 16% punch-in within 0.3 s, the hook lands from 10% over
       and a lime scan line crosses it, with a low impact under the first word.
     - *Cuts*: on the music's beat, at the beat nearest each sentence or phrase start, 1.1-2.6 s apart, so
-      something changes every 1.5-3 s; the camera also punches in 4.5% when a key phrase or a stat card
-      lands (never within 0.45 s of a cut).
+      something changes every 1.5-3 s; the camera also punches in 4.5% when a marked text beat lands
+      (never within 0.45 s of a cut).
     - *Footage follows the voice*: the writer gives one stock-video search per sentence (`video_queries`);
       the clip found for a sentence plays while that sentence is spoken (`design.shots`).
     - *Loop*: the end card sits on the reel's opening shot and the sound ends on a 0.35 s fade, so a replay
@@ -259,21 +272,24 @@ Supabase project from pausing.
     voice (FFmpeg `sidechaincompress`); it swells back in the pauses and on the end card. Sound effects
     (`sfx.py`, `REEL_SFX=off` removes them) are generated from noise and sine waves in plain Python, so
     there is nothing to license or credit: an impact on the first frame, a whoosh on the cuts that open a
-    sentence (at least 2 s apart, never on every cut), a lighter hit under a stat card, a riser through the
+    sentence (at least 2 s apart, never on every cut), a riser through the
     pause into the last sentence and a whoosh onto the end card. They are mixed under the voice, never
     ducked. The sum is brought to -14 LUFS in two passes.
   - *One master for Reels and YouTube Shorts*: text stays inside x 76-888, y 290-1200 of the 1080x1920
     frame. That clears Instagram's bars and Google's own safe-zone overlay for vertical video on YouTube
     (288 px top, 672 bottom, 48 left, 192 right;
     https://services.google.com/fh/files/misc/universalsafezones-youtube.pdf; it is published for ads, the
-    strictest figures Google gives). Only the thin progress bar sits above it, and a word's pop is held inside the same column (a word that
-    ends its line lands with less of it). Nothing in the frames names
+    strictest figures Google gives). Only the thin progress bar sits above it, and the text beat's pop is
+    held inside the same column. Nothing in the frames names
     a platform: the end card says "Follow Beyond Known" (`REEL_END_LINE` changes it) and, with the funnel,
     "Daily brief + every source on Telegram" without "link in bio". A reel is never longer than 59 s,
     whatever `REEL_MAX_SECONDS` says. Uploading to YouTube is not built: it needs your Google OAuth client.
-  - *Disclosure*: Meta asks for a label on realistic-sounding AI audio. A narrated reel is published with
-    `is_ai_generated=true` (the "AI info" label; if Instagram refuses the parameter the reel still posts and
-    you are told to add the label by hand; its Story share asks for the label too), and the caption credits say "Reel narration: AI-generated voice".
+  - *Disclosure*: narrated reels send `is_ai_generated=true` to the Instagram media endpoint, and the
+    caption credits say "Reel narration: AI-generated voice". If Meta explicitly reports that this
+    parameter is unsupported, the run retries without it and asks you to add Instagram's label by hand
+    after publishing. Permission errors (including code 10) are not retried without the label: check the
+    Meta app and token's Instagram content-publishing access. A published reel's Story share also asks
+    for the AI label.
   - `mode: refresh-audio` on a narrated draft makes the Kokoro voice again (same text, same audio; only when Kokoro
     narrated it) and mixes
     it with the new track; a voice that cannot be reproduced exactly (Gemini, or Kokoro not installed)
@@ -332,6 +348,14 @@ comment (`POST /{media-id}/comments`) to start replies. It needs `instagram_busi
 one info line. Story and comment run once, in the run that published the post, never from a retry or a
 reconcile, so neither can repeat.
 
+**Comment digest** (`IG_COMMENT_DIGEST`, on). Each scheduled run reads new comments on posts from the
+last `IG_COMMENT_DAYS` (7) with Instagram's comments API, then sends up to 5 at a time to the private
+Telegram admin chat with reply drafts made from local templates and the post's cited sources. It stores
+only seen comment IDs; comment text is sent privately to Telegram and is not saved in the database.
+Replies are never sent to Instagram automatically. This uses the same comments permission as the
+first-comment feature and makes no AI calls or paid-service calls. Instagram returns up to 50 comments
+per API request; the reader pages through recent comments over subsequent runs.
+
 **Trial reels** (`IG_TRIAL_REELS`, off). Meta's publishing API accepts `trial_params` on a reel
 container: the reel is shown to non-followers only until it "graduates" (`manual`: you do it in the
 app; `auto`: Instagram does it if the reel performs well, `SS_PERFORMANCE`). Off by default: with it
@@ -366,8 +390,10 @@ influencer guidelines; in the US, the FTC's Endorsement Guides): keep the wordin
 
 **Media kit.** Every `MEDIA_KIT_DAYS` (7) a daytime run gathers what sponsors ask for and sends it to
 your Telegram review chat: followers, 30-day reach and views (account insights), average reach and
-views per reel and per carousel and the saves+shares rate (from the stored post insights), the top
-posts with links, and followers by country, age and gender. The same data is saved as JSON in
+views per reel and per carousel, Reel average watch time and first-three-second skip rate, the
+saves+shares rate (from stored post insights), top posts with links, and followers by country, age
+and gender. Meta may return Reel retention metrics empty or delayed; they are optional and do not
+block the rest of the report. The same data is saved as JSON in
 `bk_settings` under `media_kit`. Each section is fetched on its own: without the insights permission,
 or under 100 followers (Meta returns no audience data), that section is listed as "not available" with
 the reason (the permission to add, or Meta's own message) and the rest is still sent.
@@ -417,7 +443,7 @@ marked failed and can never be approved; unanswered drafts expire after `REVIEW_
    |---|---|---|
    | `instagram_business_basic` / `instagram_basic` | account, followers | required |
    | `instagram_business_content_publish` / `instagram_content_publish` | reels, carousels, Stories, trial reels | required |
-   | `instagram_business_manage_comments` / `instagram_manage_comments` | the first comment | skipped quietly |
+   | `instagram_business_manage_comments` / `instagram_manage_comments` | the first comment and private comment digest | skipped quietly; owner is notified once about the missing permission |
    | `instagram_business_manage_insights` / `instagram_manage_insights` | post insights, niche performance, media kit totals and audience | skipped; the media kit lists the sections as not available |
 
 4. Put the token in your local `.env` as `IG_ACCESS_TOKEN=` (or `gh secret set IG_ACCESS_TOKEN`).
@@ -425,6 +451,12 @@ marked failed and can never be approved; unanswered drafts expire after `REVIEW_
    Instagram `user_id`, username and publishing limit; store it with
    `gh variable set IG_USER_ID --body <user_id>`.
 6. Set `AUTO_PUBLISH=true`. Only drafts you approve in Telegram are posted.
+
+If publishing fails with Meta error code 10 ("Application does not have permission for this action"),
+check the app's Instagram product/login setup and the permissions granted to the current token. Confirm
+`instagram_business_content_publish` (Instagram Login) or `instagram_content_publish` (Facebook Login)
+is granted, then generate a token again and replace the `IG_ACCESS_TOKEN` secret. The workflow does not
+retry a permission failure by removing the AI disclosure.
 
 The token is renewed automatically every 7 days (`IG_TOKEN_REFRESH_DAYS`) and the renewed copy is kept in
 `bk_settings` (service role only). Replacing the `IG_ACCESS_TOKEN` secret always takes precedence. If
@@ -438,7 +470,7 @@ renewal keeps failing, the bot warns you on Telegram 10 days before expiry.
 - `draft`, `approved`, `rejected`, `expired`, `publishing` and `published` days are never re-claimed.
   `bk_begin_publish` gives one run ownership of an approved draft before it is posted; if posting
   fails before `media_publish`, the draft stays approved and a later run retries. A `failed` day, or a `running`
-  day whose lease expired (job killed by the timeout), gets up to two more attempts (`MAX_ATTEMPTS_PER_DAY=3`).
+  day whose lease expired (job killed by the timeout), gets one retry (`MAX_ATTEMPTS_PER_DAY=2`).
 - The Instagram container ID is saved (`status=publishing`) **before** `media_publish`. If the job
   dies there, the next run **reconciles** instead of re-posting. It asks Instagram for the container
   status: `PUBLISHED` → recorded as published; `FINISHED` → published once; `ERROR`/`EXPIRED` →
@@ -496,8 +528,12 @@ When a guard trips, the run stops with `QuotaExceeded` and resumes automatically
 - **Admin dashboard (Vercel/Netlify):** not included. If you build one, read data through a
   server-side function that holds the secret key, or add narrowly scoped RLS policies for an
   authenticated admin user. Never ship `SUPABASE_SECRET_KEY` to the browser.
-- **Playwright / TTS:** not used. Slides are rendered with Pillow, reels with Pillow + FFmpeg (no voiceover), which keeps
-  installs fast.
+- **Browser automation:** not used; the workflow does not install Playwright or a browser. Slides and
+  reels are rendered with Pillow and FFmpeg.
+- **Narration:** `VOICEOVER=gemini` uses Gemini TTS first and Kokoro on the CPU as its fallback
+  (`requirements-voice.txt`). Gemini audio is word-aligned locally with faster-whisper when the optional
+  `requirements-align.txt` dependencies and model are available. `VOICEOVER=auto` uses Kokoro only;
+  `VOICEOVER=off` makes a music-only reel.
 
 ## 8. Local fallback
 

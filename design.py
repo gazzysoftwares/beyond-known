@@ -11,9 +11,10 @@ Designed like an editorial studio's explainer, for how Instagram is actually con
   text hit is placed on the soundtrack's beat grid (see music.analyse); text slams in within a few
   frames, the background whips to a new crop on each cut and pulses with the beat. 10-16 seconds.
 - Narrated reels (voice.py supplies the voice and the time of every word): the narrator says the hook
-  on frame 1 while it stands whole on screen, then the script lands word by word as it is spoken, a few
-  words to a page, in the same slam; the picture still cuts on the music's beat, at the beat nearest
-  each sentence or phrase start, over 2-4 stock clips when footage was found. 15-25 seconds.
+  on frame 1 while it stands whole on screen, then concise editorial beats land as complete phrases
+  at the narration's sentence turns. They add a visual takeaway instead of transcribing every spoken
+  word; the picture still cuts on the music's beat, over 2-4 stock clips when footage was found.
+  15-25 seconds.
 Every text element stays inside Instagram's safe zones (the interface covers the reel's top,
 bottom and right edge). Fonts are bundled (fonts/, SIL Open Font License) so the cloud runner
 renders exactly what was designed; system fonts are only a fallback.
@@ -726,6 +727,41 @@ def pages(p):
     return out
 
 
+def display_pages(p):
+    """Editorial supertitles for a narrated reel, timed to the story but not transcribed from it.
+
+    Keep the hook on frame 1, then show each short, fact-checked reel beat as one complete thought.
+    Distribute the remaining narration sentences across those beats so the words stay readable and
+    the screen advances with the story. Older drafts without enough beats keep their transcript.
+    """
+    v = narration(p)
+    if not v: return []
+    copy = beats(p)
+    if len(copy) < 2: return pages(p)
+    words = v['words']
+    sentences = []; start = 0
+    for i, word in enumerate(words):
+        if _ends(word[0]):
+            sentences.append(words[start:i + 1]); start = i + 1
+    if start < len(words): sentences.append(words[start:])
+    rest = sentences[1:]
+    count = len(copy) - 1
+    if not rest or len(rest) < count: return pages(p)
+
+    hook = hook_text(p)
+    out = [{'text': hook, 'k': 0, 'start': 0.0, 'sentence': True, 'stat': 0,
+            'hits': [(0.0, 0, len(tokens(hook)))], 'ends': [sentences[0][-1][2]]}]
+    for j, text in enumerate(copy[1:]):
+        a = (j * len(rest)) // count
+        b = ((j + 1) * len(rest)) // count
+        at = rest[a][0][1]
+        out.append({'text': text, 'k': 1, 'start': max(0.0, at - CAPTION_LEAD),
+                    'sentence': True, 'stat': 0,
+                    'hits': [(max(0.0, at - CAPTION_LEAD), 0, len(tokens(text)))],
+                    'ends': [rest[b - 1][-1][2]]})
+    return out
+
+
 def lit(p):
     """The active-word highlight of a narrated reel: [(first frame, end frame, page, first word, end word)],
     one entry per caption hit after the hook. A word lights up (lime) on the frame it is spoken and goes back
@@ -753,7 +789,7 @@ def _voiced_plan(p):
     end = max(lo, math.ceil((v['seconds'] + 0.1) / per - 0.05))
     marks = [0, end]
     for want in (True, False):
-        for g in pages(p)[1:]:
+        for g in display_pages(p)[1:]:
             b = round((g['start'] + CAPTION_LEAD) / per)
             if g['sentence'] == want and all(abs(b - m) >= lo for m in marks): marks.append(b)
     marks.sort(); cuts = [0]
@@ -806,16 +842,15 @@ SCAN = 7                                  # frames the lime scan line takes to c
 
 
 def _voiced_frames(p):
-    """The animated strip of a narrated reel: caption pages change with the voice (not with the cuts), words
-    slam in at their spoken frame and stay lime while they are being said (lit()), a spoken number gets a
-    stat card that counts up to it, one progress bar runs the whole length, the end card closes as before."""
+    """The animated strip of a narrated reel: editorial copy changes at sentence turns, the hook slams
+    in on frame 1, one progress bar runs the whole length, and the end card closes as before."""
     segs = plan(p); total = sum(s['frames'] for s in segs); end = segs[-1]; per = period(p); step = 0.5 if per >= 0.44 else 1.0
     def cut(draw):
         layer = Image.new('RGBA', (W, H_REEL), (0, 0, 0, 0)); draw(layer); box = layer.getbbox()
         return (layer.crop(box), box[0], box[1] - OV_TOP) if box else None
     def sprite(f0, until, rest, act=None, pop=SLAM, centred=False, anim=None):
         return {'f0': f0, 'until': max(until, f0 + len(pop)), 'rest': rest, 'act': act or rest, 'pop': pop, 'centred': centred, 'anim': anim or [], 'done': False}
-    pg = pages(p); glow = {(n, a): (on, off) for on, off, n, a, _ in lit(p)}; screens = []
+    pg = display_pages(p); glow = {}; screens = []
     for n, g in enumerate(pg):
         f0 = max(0, round(g['start'] * FPS))
         if f0 >= end['frame']: break
@@ -1056,15 +1091,15 @@ PUNCH = 0.045  # how far the camera jumps in on a key word (4.5%), easing back o
 
 
 def punches(p):
-    """Seconds at which the camera punches in under a narration: when a highlighted phrase or a stat card
-    lands. Never within 0.45 s of a cut (the cut already punches) and at least 1.2 s apart."""
+    """Seconds at which the camera punches in under a narrated editorial beat with a marked phrase.
+    Never within 0.45 s of a cut (the cut already punches) and at least 1.2 s apart."""
     if not narration(p): return []
     cuts = [s['frame'] / FPS for s in plan(p)]; out = []
-    for g in pages(p)[1:]:
+    for g in display_pages(p)[1:]:
         toks = tokens(g['text'])
-        for t, a, b in g['hits']:
-            if not (toks[a][1] or (g['stat'] and a == 0)): continue
-            if all(abs(t - c) >= 0.45 for c in cuts) and all(t - x >= 1.2 for x in out): out.append(round(t, 3))
+        if not any(marked for _, marked in toks): continue
+        t = g['start']
+        if all(abs(t - c) >= 0.45 for c in cuts) and all(t - x >= 1.2 for x in out): out.append(round(t, 3))
     return out
 
 
@@ -1077,15 +1112,13 @@ def sentence_starts(p):
 def sfx_cues(p):
     """Where the narrated reel's sound effects go, [(seconds, kind)] for sfx.build: an impact under the hook
     on the first frame, a whoosh on the cuts that open a sentence (not on the cuts inside one, and at least
-    2 s apart), a lighter hit when a stat card lands, a riser through the pause into the last sentence, and
-    a whoosh onto the end card. Decision points only."""
+    2 s apart), a riser through the pause into the last sentence, and a whoosh onto the end card. Decision
+    points only; the on-screen edit uses editorial beats rather than transcript stat cards."""
     if not narration(p): return []
     segs = plan(p); cuts = [s['frame'] / FPS for s in segs[1:-1]]; starts = sentence_starts(p); per = period(p)
     out = [(0.0, 'impact')]
     reveal = starts[-1] if len(starts) > 2 and starts[-1] > 3 else None
     if reveal is not None: out.append((reveal, 'riser'))
-    for g in pages(p)[1:]:
-        if g['stat']: out.append((round(g['start'], 3), 'hit'))
     for c in cuts:
         if not any(abs(c - t) <= per / 2 + 0.12 for t in starts[1:]): continue
         if reveal is not None and abs(c - reveal) < 1.0: continue  # the riser owns that moment

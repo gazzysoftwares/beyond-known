@@ -66,6 +66,11 @@ jobs:
       IG_USER_ID: ${{ vars.IG_USER_ID }}
       IG_API_VERSION: ${{ vars.IG_API_VERSION }}
       IG_API_HOST: ${{ vars.IG_API_HOST }}
+      ANALYTICS_DAYS: ${{ vars.ANALYTICS_DAYS }}
+      IG_INSIGHT_METRICS: ${{ vars.IG_INSIGHT_METRICS }}
+      IG_REEL_INSIGHT_METRICS: ${{ vars.IG_REEL_INSIGHT_METRICS }}
+      IG_CAROUSEL_INSIGHT_METRICS: ${{ vars.IG_CAROUSEL_INSIGHT_METRICS }}
+      IG_ACCOUNT_INSIGHT_METRICS: ${{ vars.IG_ACCOUNT_INSIGHT_METRICS }}
       CLOUDINARY_CLOUD_NAME: ${{ vars.CLOUDINARY_CLOUD_NAME }}
       CLOUDINARY_API_KEY: ${{ vars.CLOUDINARY_API_KEY }}
       S3_ENDPOINT_URL: ${{ vars.S3_ENDPOINT_URL }}
@@ -109,6 +114,8 @@ jobs:
       IG_STORIES: ${{ vars.IG_STORIES }}
       IG_DAILY_STORY_LIMIT: ${{ vars.IG_DAILY_STORY_LIMIT }}
       IG_SEED_COMMENT: ${{ vars.IG_SEED_COMMENT }}
+      IG_COMMENT_DIGEST: ${{ vars.IG_COMMENT_DIGEST }}
+      IG_COMMENT_DAYS: ${{ vars.IG_COMMENT_DAYS }}
       IG_TRIAL_REELS: ${{ vars.IG_TRIAL_REELS }}
       INSTAGRAM_HANDLE: ${{ vars.INSTAGRAM_HANDLE }}
       # Money: Telegram funnel, newsletter link, sponsor slot, weekly media kit

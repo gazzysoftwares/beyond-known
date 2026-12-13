@@ -165,9 +165,11 @@ def fits_media_caption(text):
 
 def notify(text):
     """Best-effort status message to the admin (failures, publishes). Never raises."""
-    if not configured(): return
-    try: call('sendMessage', {'chat_id': _env('TELEGRAM_ADMIN_CHAT_ID'), 'text': text[:CAPTION_LIMIT], 'disable_web_page_preview': 'true'}, timeout=20)
-    except Exception: pass
+    if not configured(): return False
+    try:
+        call('sendMessage', {'chat_id': _env('TELEGRAM_ADMIN_CHAT_ID'), 'text': text[:CAPTION_LIMIT], 'disable_web_page_preview': 'true'}, timeout=20)
+        return True
+    except Exception: return False
 
 
 def setup(function_url):

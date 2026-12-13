@@ -5,3 +5,4 @@ output/
 __pycache__/
 *.session*
 supabase/.temp/
+.claude/settings.local.json

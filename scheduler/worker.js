@@ -18,21 +18,25 @@ async function dispatch(env) {
   if (!env.GH_TOKEN) throw new Error("GH_TOKEN secret is not set");
   let last = "";
   for (let attempt = 1; attempt <= 3; attempt++) {
-    const r = await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/${WORKFLOW}/dispatches`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${env.GH_TOKEN}`,
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "beyond-known-scheduler",
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ ref: "main", inputs: { mode: "run", format: "auto" } }),
-    });
-    if (r.status === 204) { console.log(`Dispatched ${WORKFLOW} (attempt ${attempt})`); return; }
-    last = `HTTP ${r.status}: ${(await r.text()).slice(0, 200)}`;
-    if (r.status === 401 || r.status === 403 || r.status === 404 || r.status === 422) break; // retrying won't help
-    await new Promise((ok) => setTimeout(ok, 5000 * attempt));
+    try {
+      const r = await fetch(`https://api.github.com/repos/${REPO}/actions/workflows/${WORKFLOW}/dispatches`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${env.GH_TOKEN}`,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+          "User-Agent": "beyond-known-scheduler",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ ref: "main", inputs: { mode: "run", format: "auto" } }),
+      });
+      if (r.status === 204) { console.log(`Dispatched ${WORKFLOW} (attempt ${attempt})`); return; }
+      last = `HTTP ${r.status}: ${(await r.text()).slice(0, 200)}`;
+      if (r.status === 401 || r.status === 403 || r.status === 404 || r.status === 422) break; // retrying won't help
+    } catch (e) {
+      last = `Network error: ${e instanceof Error ? e.message : String(e)}`;
+    }
+    if (attempt < 3) await new Promise((ok) => setTimeout(ok, 5000 * attempt));
   }
   throw new Error(`Dispatch failed: ${last}`);
 }

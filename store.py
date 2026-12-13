@@ -195,7 +195,13 @@ class SQLiteStore:
             try: pkg = json.loads(r['package'] or '{}')
             except ValueError: pkg = {}
             cat = pkg.get('category', '') if isinstance(pkg, dict) else ''
-            out.append({'day': r['day'], 'topic': r['topic'], 'category': cat, 'format': r['format'], 'media_id': r['media_id'], 'metrics': json.loads(r['metrics'] or '{}')})
+            slides = pkg.get('slides') if isinstance(pkg, dict) else []
+            slides = slides if isinstance(slides, list) else []
+            hook = (pkg.get('hook') if isinstance(pkg, dict) else '') or next((s.get('heading') for s in slides if isinstance(s, dict)), '')
+            out.append({'day': r['day'], 'topic': r['topic'], 'category': cat, 'hook': hook,
+                        'reel_beats': pkg.get('reel_beats', []) if isinstance(pkg, dict) else [],
+                        'slide_sequence': [s.get('heading','') for s in slides if isinstance(s,dict)],
+                        'format': r['format'], 'media_id': r['media_id'], 'metrics': json.loads(r['metrics'] or '{}')})
         return out
 
     def consume_quota(self, period, resource, amount, limit):
@@ -336,11 +342,13 @@ class SupabaseStore:
         return [{'day': r['day'], 'media': r.get('media') or '', 'format': r.get('format') or '', 'package': {'posts': r.get('posts')}} for r in rows or []]
 
     def post_performance(self, day):
-        jobs = {str(j['day']): j for j in self._req('GET', '/bk_jobs', {'select': 'day,topic,format,category:package->>category', 'status': 'eq.published', 'day': 'gte.' + day})}
+        jobs = {str(j['day']): j for j in self._req('GET', '/bk_jobs', {'select': 'day,topic,format,category:package->>category,hook:package->>hook,reel_beats:package->reel_beats,slides:package->slides', 'status': 'eq.published', 'day': 'gte.' + day})}
         out = []
         for a in self._req('GET', '/bk_analytics', {'select': 'media_id,day,metrics', 'day': 'gte.' + day, 'order': 'day.asc'}):
             j = jobs.get(str(a['day']))
-            if j: out.append({'day': str(a['day']), 'topic': j.get('topic') or '', 'category': j.get('category') or '', 'format': j.get('format') or '',
+            if j: out.append({'day': str(a['day']), 'topic': j.get('topic') or '', 'category': j.get('category') or '', 'hook': j.get('hook') or '',
+                              'reel_beats': j.get('reel_beats') or [],
+                              'slide_sequence': [s.get('heading','') for s in (j.get('slides') or []) if isinstance(s,dict)], 'format': j.get('format') or '',
                               'media_id': a.get('media_id') or '', 'metrics': a.get('metrics') or {}})
         return out
 

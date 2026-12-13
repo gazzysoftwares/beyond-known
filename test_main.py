@@ -566,11 +566,12 @@ class StudioTests(unittest.TestCase):
             self.assertLessEqual(mine[-1][1],max(mine[-1][0]+len(d.SLAM),round((g['ends'][-1]+d.ACTIVE_HOLD)*d.FPS)))
             if n+1<len(pages): self.assertLessEqual(mine[-1][1],max(mine[-1][0]+len(d.SLAM),round(pages[n+1]['start']*d.FPS)))
         self.assertEqual(d.lit(dict(p,reel_voice=dict(v,timing='estimated'))),[]);self.assertEqual(d.lit(self.P),[])
-        frames=list(d.frames(p));on,off,n,a,b=next(x for x in lit if not d.tokens(pages[x[2]]['text'])[x[3]][1] and not pages[x[2]]['stat'] and x[1]-x[0]>4)
-        def limey(im): px=im.tobytes();return sum(1 for i in range(0,len(px),4) if px[i+3]>200 and px[i+1]>200 and px[i+2]<140 and px[i]>150)
-        layer=main.Image.new('RGBA',(d.W,d.H_REEL),(0,0,0,0));d._reel_text(layer,pages[n]['text'],1,(a,b));box=layer.getchannel('A').point(lambda x:255 if x>200 else 0).getbbox();box=(box[0],box[1]-d.OV_TOP,box[2],box[3]-d.OV_TOP)
-        self.assertGreater(limey(frames[off-1].crop(box)),50);self.assertEqual(limey(frames[off+1].crop(box)),0)  # lime while it is spoken, ivory once the next word has landed
-        # a spoken number gets a stat card: the figure alone on the first hit, then what it counts
+        frames=list(d.frames(p));shown=d.display_pages(p)
+        self.assertEqual([g['text'] for g in shown],d.beats(p))  # use the separate editorial copy, not transcript fragments
+        for g in shown[1:]:
+            frame=round(g['start']*d.FPS)
+            self.assertNotEqual(frames[frame-1].tobytes(),frames[frame].tobytes())  # each full phrase arrives on its narration turn
+        # Transcript alignment can still identify a spoken statistic for timing and diagnostics.
         stats=[g for g in pages if g['stat']];self.assertEqual(len(stats),1);self.assertEqual([w for w,_ in d.tokens(stats[0]['text'])],['2,000','controllers']);self.assertEqual(stats[0]['hits'][0][1:],(0,1))
         self.assertEqual(d._count_up('2,000')[-1],'2,000');self.assertEqual(len(d._count_up('2,000')),7);self.assertEqual(d._count_up('6'),['6']);self.assertEqual(d._count_up('$4.5'),['$4.5'])  # it counts up, and always ends on the figure that was said
         ups=[int(x.replace(',','')) for x in d._count_up('2,000')];self.assertEqual(ups,sorted(ups))
@@ -579,10 +580,10 @@ class StudioTests(unittest.TestCase):
         words=[[w,i*0.4,i*0.4+0.3,False] for i,w in enumerate('Launch slipped again. It moved to 2027 for Artemis 3 crews. About 40 percent of parts failed tests. Only 5 passed.'.split())]
         years=d.pages(dict(self.P,reel_voice={'seconds':9.0,'words':words}));self.assertEqual([d.tokens(g['text'])[0][0] for g in years if g['stat']],['40'])  # a year or a name's number is no statistic; a figure with nothing after it is no card
         self.assertEqual(next(g for g in years if g['stat'])['stat'],2)  # "40 percent" is one figure
-        # sound effects at decision points only, each tied to a cut, a card or the reveal
+        # sound effects at decision points only; transcript stat timings are not visual beat cards
         cues=d.sfx_cues(p);kinds=[k for _,k in cues];cuts=[s['frame']/d.FPS for s in plan];starts=d.sentence_starts(p)
-        self.assertEqual(cues[0],(0.0,'impact'));self.assertEqual(kinds.count('impact'),1);self.assertEqual(kinds.count('riser'),1);self.assertEqual(kinds.count('hit'),len(stats))
-        self.assertEqual(cues[-1],(round(plan[-1]['frame']/d.FPS,3),'whoosh'));self.assertIn((starts[-1],'riser'),cues);self.assertIn((round(stats[0]['start'],3),'hit'),cues)
+        self.assertEqual(cues[0],(0.0,'impact'));self.assertEqual(kinds.count('impact'),1);self.assertEqual(kinds.count('riser'),1);self.assertEqual(kinds.count('hit'),0)
+        self.assertEqual(cues[-1],(round(plan[-1]['frame']/d.FPS,3),'whoosh'));self.assertIn((starts[-1],'riser'),cues);self.assertNotIn((round(stats[0]['start'],3),'hit'),cues)
         whoosh=[t for t,k in cues if k=='whoosh'];self.assertTrue(all(any(abs(t-c)<1e-3 for c in cuts[1:]) for t in whoosh))  # a whoosh is always on a cut
         self.assertTrue(all(any(abs(t-x)<=per/2+0.13 for x in starts[1:]) for t in whoosh[:-1]));self.assertTrue(all(b-a>=2.0 for a,b in zip(whoosh,whoosh[1:])))  # ...one that opens a sentence, never a flurry
         self.assertLess(len(whoosh),len(cuts)-1);self.assertEqual(d.sfx_cues(self.P),[])  # not every cut gets one; a reel without a voice has none

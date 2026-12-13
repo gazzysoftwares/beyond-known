@@ -28,6 +28,8 @@ non-followers. Saves matter for carousels. Captions are searchable, so keywords 
    - 10–16 seconds in total.
    - The hook is on screen from frame 1, with no title card and no fade from black.
    - Text appears beat by beat over a continuously moving image.
+   - On narrated reels, show the concise, fact-checked `reel_beats` as complete editorial statements
+     at the narration's sentence turns. Keep the voiceover as audio; do not display it as karaoke captions.
    - The last beat is a short follow line, so the reel loops cleanly.
    - Each beat's length comes from its word count, so the video and music lengths stay the same.
 3. **Visuals: a stronger system in the same palette.**
