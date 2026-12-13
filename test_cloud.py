@@ -770,7 +770,7 @@ class CreditSanitisingTests(unittest.TestCase):
                                      foreign_landing_url='https://www.flickr.com/photos/a/1'), 'ai')
         self.assertEqual(good['license_url'], 'https://creativecommons.org/licenses/by/4.0/'); self.assertEqual(good['landing'], 'https://www.flickr.com/photos/a/1')
         for bad in ('https://freesound.org/s/1 #follow @x', 'https://freesound.org/s/1?ref=@x', 'https://freesound.org/s/1#frag',
-                    'https://user@freesound.org/s/1', 'https://evil.example\@freesound.org/', 'https://freesound.org.evil.example/',
+                    'https://user@freesound.org/s/1', r'https://evil.example\@freesound.org/', 'https://freesound.org.evil.example/',
                     'https://freesound.org:8443/s/1', 'https://fréesound.org/s/1', 'https://freesound.org/s/‮1'):
             self.assertEqual(main.images.credits.link(bad, main.images.credits.LANDING_HOSTS), '', bad)
         self.assertEqual(main.images.credits.link('https://commons.wikimedia.org/wiki/File:A_b.ogg', main.images.credits.LANDING_HOSTS), 'https://commons.wikimedia.org/wiki/File:A_b.ogg')
