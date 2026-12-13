@@ -690,7 +690,7 @@ class StudioTests(unittest.TestCase):
         sent=[];refuse=[False]
         def ig(method,path,params):
             sent.append(params)
-            if params.get('is_ai_generated') and refuse[0]: raise main.IGError('(#100) Invalid parameter')
+            if params.get('is_ai_generated') and refuse[0]: raise main.IGError('(#100) Invalid parameter is_ai_generated',100,400)
             return {'id':'c1','status_code':'FINISHED'}
         with patch.dict('os.environ',{'IG_USER_ID':'123','IG_ACCESS_TOKEN':'t','IG_API_VERSION':'v27.0'}), patch.object(main,'ig',ig), patch.object(main,'wait_container'), patch.object(main.review,'notify') as note:
             main.create_container(['https://media.example/r.mp4'],'reel','Cap',None,main.ai_label(p,'reel'))

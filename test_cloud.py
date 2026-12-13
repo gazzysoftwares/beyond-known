@@ -560,7 +560,7 @@ class ReviewFixesTests(unittest.TestCase):
         late = main.dt.datetime(2026, 12, 3, 16, 0, tzinfo=utc)  # made by a delayed 21:17 IST run
         self.assertGreaterEqual(main.review_deadline_from(late), main.dt.datetime(2026, 12, 4, 16, 30, tzinfo=utc))
         early = main.dt.datetime(2026, 12, 3, 5, 30, tzinfo=utc)
-        self.assertEqual(main.review_deadline_from(early), early + main.dt.timedelta(hours=18))
+        self.assertEqual(main.review_deadline_from(early), early + main.dt.timedelta(hours=36))
 
     def test_unusable_ai_reply_falls_through_to_next_provider(self):
         env = {**AIProviderTests.ENV, **AIProviderTests.OPENAI, 'GEMINI_API_KEY': 'k', 'GEMINI_MODEL': 'g'}
@@ -1443,8 +1443,8 @@ class MediaKitTests(unittest.TestCase):
         for n, (reel, car) in enumerate([(4000, 900), (2000, 700)], 1):
             self.st.claim(day(n), 'r', 60, 2)
             self.st.update_job(day(n), 'r', status='published', topic=f'Story {n}', format='both', package={'category': 'Space'})
-            self.st.upsert_analytics(f'1{n}', day(n), {'reach': reel, 'views': reel * 3, 'saved': 40, 'shares': 80, 'format': 'reel'})
-            self.st.upsert_analytics(f'2{n}', day(n), {'reach': car, 'views': car * 2, 'saved': 30, 'shares': 10, 'format': 'carousel'})
+            self.st.upsert_analytics(f'1{n}', day(n), {'reach': reel, 'views': reel * 3, 'saved': 40, 'shares': 80, 'reposts': 0, 'format': 'reel'})
+            self.st.upsert_analytics(f'2{n}', day(n), {'reach': car, 'views': car * 2, 'saved': 30, 'shares': 10, 'reposts': 0, 'format': 'carousel'})
     def tearDown(self): self.note.stop(); self.env.stop(); self.st.close(); self.dir.cleanup()
     def ig(self, deny=()):
         calls = []
@@ -1465,9 +1465,14 @@ class MediaKitTests(unittest.TestCase):
         with patch.object(main, 'ig', fake): kit = main.media_kit(self.st)
         self.assertEqual(kit['profile'], {'username': 'the.beyond.known', 'followers_count': 1500, 'media_count': 40})
         self.assertEqual(kit['totals'], {'reach': 45000, 'views': 120000})
-        self.assertEqual(kit['posts']['by_format'], {'carousel': {'posts': 2, 'avg_reach': 800, 'avg_views': 1600}, 'reel': {'posts': 2, 'avg_reach': 3000, 'avg_views': 9000}})
+        self.assertEqual(kit['posts']['by_format'], {
+            'carousel': {'posts': 2, 'avg_reach': 800, 'avg_views': 1600, 'avg_reposts': 0.0, 'avg_follows': None,
+                         'avg_profile_visits': None, 'avg_profile_activity_api_value': None, 'follows_per_reach_pct': None,
+                         'profile_visits_per_reach_pct': None, 'follows_per_profile_visit_pct': None},
+            'reel': {'posts': 2, 'avg_reach': 3000, 'avg_views': 9000, 'avg_reposts': 0.0,
+                     'avg_watch_time_api_value': None, 'avg_first_3s_skip_rate_pct': None}})
         self.assertEqual(kit['posts']['saves_shares_rate_pct'], round(100 * 320 / 7600, 2))
-        self.assertEqual([(t['topic'], t['format'], t['url']) for t in kit['posts']['top_posts']][0], ('Story 1', 'reel', 'https://www.instagram.com/p/11/'))
+        self.assertEqual([(t['topic'], t['format'], t['url']) for t in kit['posts']['top_posts']][0], ('Story 2', 'reel', 'https://www.instagram.com/p/12/'))
         self.assertEqual(kit['audience'], {'country': {'IN': 60.0, 'US': 30.0, 'GB': 10.0}, 'age': {'18-24': 50.0, '25-34': 50.0}, 'gender': {'M': 70.0, 'F': 30.0}})
         self.assertEqual(kit['unavailable'], {})
         totals = next(p for path, p in fake.calls if path == '123/insights' and 'reach' in p.get('metric', ''))
@@ -1476,7 +1481,7 @@ class MediaKitTests(unittest.TestCase):
         self.assertEqual((demo['period'], demo['metric_type'], demo['breakdown']), ('lifetime', 'total_value', 'country'))
         self.assertEqual(json.loads(self.st.get_setting('media_kit')['value']), kit)  # kept in the store for reuse
         text = self.sent.call_args[0][0]
-        for want in ('Followers: 1,500', 'Reach: 45,000', 'views: 120,000', 'Average reel: reach 3,000', 'Average carousel: reach 800', 'Saves + shares: 4.21% of reach', 'Story 1', 'IN 60.0%', '18-24 50.0%', 'M 70.0%'):
+        for want in ('Followers: 1,500', 'Reach: 45,000', 'views: 120,000', 'Average reel: reach 3,000', 'Average carousel: reach 800', 'Saves + shares + reposts: 4.21% of reach', 'Story 1', 'IN 60.0%', '18-24 50.0%', 'M 70.0%'):
             self.assertIn(want, text)
         self.assertNotIn('Not available', text); self.assertLessEqual(len(text), 4096)
 

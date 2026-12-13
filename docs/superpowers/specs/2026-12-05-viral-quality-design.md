@@ -2,8 +2,9 @@
 
 > **Implementation update (13 Dec 2026):** This is the original design record, not the current runtime
 > contract. The shipped narrated Reel is typically 15–25 seconds; its spoken narration stays in audio,
-> while concise, fact-checked editorial beats appear at sentence turns. The ending is a factual payoff /
-> loop, not a follow-request line. See `README.md` for current behavior and `DEPLOYMENT.md` for live
+> while concise, fact-checked editorial beats appear at sentence turns. Neither the narration nor its
+> editorial beats asks for a follow; the rendered end card keeps the configured static follow line.
+> See `README.md` for current behavior and `DEPLOYMENT.md` for live
 > settings. Performance guidance is format-specific and directional; it must not treat one Reel and one
 > carousel as independent evidence for a story-level niche trend. Niche scores use per-reach engagement
 > and average the available formats within each story; creative guidance remains split by format.

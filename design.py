@@ -1091,15 +1091,29 @@ PUNCH = 0.045  # how far the camera jumps in on a key word (4.5%), easing back o
 
 
 def punches(p):
-    """Seconds at which the camera punches in under a narrated editorial beat with a marked phrase.
-    Never within 0.45 s of a cut (the cut already punches) and at least 1.2 s apart."""
+    """Seconds at which the camera punches in under a marked phrase in a narrated beat.
+    Aim at the spoken highlighted words, move away from cuts, and keep punches 1.2 s apart."""
     if not narration(p): return []
-    cuts = [s['frame'] / FPS for s in plan(p)]; out = []
-    for g in display_pages(p)[1:]:
+    v=narration(p);spoken=v['words'];pg=display_pages(p);cuts=[s['frame']/FPS for s in plan(p)[1:]];out=[]
+    norm=lambda word:re.sub(r'[^a-z0-9]','',word.casefold())
+    for i,g in enumerate(pg[1:],1):
         toks = tokens(g['text'])
-        if not any(marked for _, marked in toks): continue
-        t = g['start']
-        if all(abs(t - c) >= 0.45 for c in cuts) and all(t - x >= 1.2 for x in out): out.append(round(t, 3))
+        target=[norm(w) for w,marked in toks if marked and norm(w)]
+        if not target: continue
+        start=g['start']+CAPTION_LEAD
+        end=min(g['ends'][0],pg[i+1]['start']+CAPTION_LEAD if i+1<len(pg) else g['ends'][0])
+        if end-start<0.9: continue
+        focus=[]
+        for j in range(len(spoken)-len(target)+1):
+            run=spoken[j:j+len(target)]
+            if [norm(w[0]) for w in run]==target and run[0][1]>=start-0.15 and run[-1][2]<=end+0.15:
+                focus.append((run[0][1]+run[-1][2])/2)
+        candidates=focus+[start+(end-start)*0.5,start+0.7,start+1.0]
+        safe=[t for t in candidates if start+0.35<=t<=end-0.35 and all(abs(t-c)>=0.45 for c in cuts)
+              and all(abs(t-x)>=1.2 for x in out)]
+        if safe:
+            t=max(safe,key=lambda x:min((abs(x-c) for c in cuts),default=float('inf')))
+            out.append(round(t,3))
     return out
 
 

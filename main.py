@@ -1317,7 +1317,7 @@ def collect_comment_digest(st):
     Seen comment IDs alone are stored in bk_settings/SQLite settings. The comment text is only sent to the
     configured private Telegram admin chat. No AI or paid service is called for reply suggestions.
     """
-    if not on('IG_COMMENT_DIGEST',True) or not ig_configured() or not review.configured(): return
+    if not on('IG_COMMENT_DIGEST') or not ig_configured() or not review.configured(): return
     days=limit('IG_COMMENT_DAYS',7)
     if days<=0: return
     state_key='ig_comment_seen';warning_key='ig_comment_permission_warned'
@@ -1436,7 +1436,8 @@ def collect_growth_snapshot(st):
 def growth_summary(st, days=7):
     """Net follower change between the first and latest daily account snapshots in the window."""
     try: history=json.loads((st.get_setting('ig_growth_daily') or {}).get('value') or '{}')
-    except (ValueError,TypeError): return None
+    except Exception as e:
+        LOG.info('Follower growth data unavailable (%s)',type(e).__name__);return None
     if not isinstance(history,dict): return None
     cutoff=(now().date()-dt.timedelta(days=days-1)).isoformat()
     rows=[(day,row) for day,row in sorted(history.items()) if day>=cutoff and isinstance(row,dict)
@@ -2002,7 +2003,6 @@ def daily(force_format=None):
                 cleanup_media(st,host,older_than=state_store.utcnow()-dt.timedelta(hours=limit('MEDIA_RETENTION_HOURS',24)),keep_days=pending)
             except Exception as e: LOG.warning('Stale media cleanup failed: %s',e)
         if publish_approved(st,host,run_id,now().date().isoformat()): outcome='published'
-        collect_daily_feedback(st)
         try: collect_growth_snapshot(st)
         except Exception as e: LOG.info('Instagram follower snapshot unavailable (%s)',e)
         weekly_media_kit(st)
@@ -2111,6 +2111,8 @@ def daily(force_format=None):
             review.notify(f'⚠️ Beyond Known run for {day} stopped: {err}'[:400])
             raise
     finally:
+        try: collect_daily_feedback(st)
+        except Exception as e: LOG.warning('Daily Instagram feedback collection skipped (%s)',type(e).__name__)
         seconds=int(time.monotonic()-started)
         try:
             if env('GITHUB_ACTIONS')=='true':

@@ -394,7 +394,7 @@ influencer guidelines; in the US, the FTC's Endorsement Guides): keep the wordin
 **Media kit.** Every `MEDIA_KIT_DAYS` (7) a daytime run gathers what sponsors ask for and sends it to
 your Telegram review chat: followers, 30-day reach and views (account insights), average reach and
 views per reel and per carousel, Reel average watch time and first-three-second skip rate, the
-saves+shares rate (from stored post insights), top posts with links, and followers by country, age
+saves+shares+reposts rate (from stored post insights), top posts with links, and followers by country, age
 and gender. Meta may return Reel retention metrics empty or delayed; they are optional and do not
 block the rest of the report. The same data is saved as JSON in
 `bk_settings` under `media_kit`. Each section is fetched on its own: without the insights permission,
