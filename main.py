@@ -1390,6 +1390,14 @@ def collect_analytics(st):
                                     and math.isfinite(metrics[k]) and metrics[k]>=0 for k in aliases)]
                 metrics['_collection']={'status':'complete' if not missing else ('partial' if len(missing)<5 else 'unavailable'),
                                         'missing':missing,'error':fallback_error or None}
+                # The configured first comment is our own prompt, not audience engagement. Keep the raw
+                # API count for audit, but remove that one known comment from niche and post scores.
+                if (post or {}).get('comment'):
+                    own_comment=metrics.get('comments',metrics.get('comments_count'))
+                    if isinstance(own_comment,(int,float)) and not isinstance(own_comment,bool) and math.isfinite(own_comment):
+                        metrics['comments_raw']=own_comment
+                        metrics['comments']=max(0,own_comment-1)
+                        metrics['_collection']['creator_comment_excluded']=True
                 st.upsert_analytics(mid,str(job['day']),{**metrics,'format':part})  # the format travels with the numbers
             except Exception as e: LOG.warning('Analytics for %s unavailable (%s)',mid,e)
 

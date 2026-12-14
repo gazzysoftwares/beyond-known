@@ -411,7 +411,8 @@ and gender. Meta may return Reel retention metrics empty or delayed; they are op
 block the rest of the report. The same data is saved as JSON in
 `bk_settings` under `media_kit`. Each section is fetched on its own: without the insights permission,
 or under 100 followers (Meta returns no audience data), that section is listed as "not available" with
-the reason (the permission to add, or Meta's own message) and the rest is still sent.
+the reason (the permission to add, or Meta's own message) and the rest is still sent. The account's
+own seeded first-question comment is retained for audit but excluded from performance scores.
 
 **What this does and doesn't do for income.** These pieces make the account ready to earn (an owned
 audience, an honest sponsor slot, numbers to show a sponsor). They don't create income by themselves:
