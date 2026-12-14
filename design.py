@@ -577,16 +577,16 @@ REEL_SAFE_BOTTOM = 1200  # caption, username and buttons cover the screen below 
 REEL_MID = 860        # beats centre here: the eye's resting point on a phone
 FPS = 30
 BEAT = 0.5            # seconds per musical beat when no track was analysed (120 BPM, the built-in bed's tempo)
-END_CARD = 1.3        # seconds (rounded up to whole beats)
+END_CARD = 2.2        # seconds (rounded up to whole beats): time for payoff, follow prompt and a clean hold
 MAX_SECONDS = 16.0
-END_TEXT = 'One verified story **every day.**'
+END_TEXT = 'The story goes **further.**'
 REEL_FUNNEL_TEXT = 'DAILY BRIEF + EVERY SOURCE ON TELEGRAM'  # the reel also plays outside Instagram: no "link in bio" in its frames
 
 
 def end_line():
-    """The end card's second line. The same video is posted as a Reel and as a Short, so it names no
+    """The end card's follow button. The same video is posted as a Reel and as a Short, so it names no
     platform and no handle that exists on only one of them (REEL_END_LINE changes it)."""
-    return (_env('REEL_END_LINE') or 'Follow Beyond Known')[:34].upper()
+    return (_env('REEL_END_LINE') or "Follow for what's beyond")[:34].upper()
 
 
 def beats(p):
@@ -606,6 +606,11 @@ def period(p):
     """Seconds per musical beat of the reel's soundtrack (main stores music.analyse's result in p['reel_sync'])."""
     per = (p.get('reel_sync') or {}).get('period')
     return float(per) if isinstance(per, (int, float)) and not isinstance(per, bool) and 0.3 <= per <= 0.8 else BEAT
+
+
+def end_follow_delay_beats(end):
+    """Reveal the follow button after the closing thought, with at least two beats to read it."""
+    return min(2, max(1, end['beats'] - 2))
 
 
 def plan(p):
@@ -843,7 +848,7 @@ SCAN = 7                                  # frames the lime scan line takes to c
 
 def _voiced_frames(p):
     """The animated strip of a narrated reel: editorial copy changes at sentence turns, the hook slams
-    in on frame 1, one progress bar runs the whole length, and the end card closes as before."""
+    in on frame 1, one progress bar runs the whole length, and the extended end card lands a clear follow prompt."""
     segs = plan(p); total = sum(s['frames'] for s in segs); end = segs[-1]; per = period(p); step = 0.5 if per >= 0.44 else 1.0
     def cut(draw):
         layer = Image.new('RGBA', (W, H_REEL), (0, 0, 0, 0)); draw(layer); box = layer.getbbox()
@@ -868,7 +873,8 @@ def _voiced_frames(p):
         screens.append((f0, mine))
     card = [sprite(round((end['beat'] + j * step) * per * FPS), 0, c) for j, (a, b) in enumerate(parts(END_TEXT, int(end['beats'] * 0.5 / step) + 1))
             for c in [cut(lambda im: _reel_text(im, None, 1, (a, b)))] if c]
-    card.append(sprite(round((end['beat'] + (1 if end['beats'] > 2 else 0.5)) * per * FPS), 0, cut(lambda im: _follow(im, p))))
+    card.append(sprite(round((end['beat'] + end_follow_delay_beats(end)) * per * FPS), 0,
+                       cut(lambda im: _follow(im, p)), pop=END_POP))
     screens.append((end['frame'], card))
     hud = _reel_hud(p, 0, 1, done=False).crop((0, OV_TOP, W, OV_TOP + OV_H)); x0, x1 = _segment(0, 1)
     i = -1; base = mine = None
@@ -920,7 +926,8 @@ def hits(p):
     return out
 
 
-FOLLOW_H = 150  # room the end card keeps under its tagline for the follow line and the Telegram pointer
+FOLLOW_H = 160  # room the end card keeps under its tagline for the follow button and optional Telegram pointer
+END_POP = (0.84, 0.96, 1.12, 1.0, 1.0, 1.0)  # CTA snaps in, overshoots, and settles over 0.2 s
 
 
 def _block(text, k):
@@ -955,15 +962,19 @@ def _segment(j, n):
 
 
 def _follow(im, p=None):
-    """End card's second line: the follow prompt, under the tagline; then, when the draft has the Telegram
+    """The end card's follow button under its closing line; when the draft has the Telegram
     funnel, one small line pointing to the daily brief and its sources. Neither names a platform: the reel is
     also a YouTube Short."""
     y = _reel_text(Image.new('RGBA', (W, H_REEL)), None, 1); d = ImageDraw.Draw(im)
-    f, line = fit_line(d, end_line(), REEL_TEXT_W, 'mono', 44, 30)
-    d.text((M, y + 34), line, font=f, fill=LIME + (255,))
+    f, line = fit_line(d, end_line(), REEL_TEXT_W - 40, 'display', 44, 30)
+    tw = d.textlength(line, font=f)
+    bw = min(REEL_TEXT_W, round(tw + 40))
+    by = y + 22
+    d.rounded_rectangle((M, by, M + bw, by + 64), radius=16, fill=LIME + (255,))
+    d.text((M + 20, by + 32), line, font=f, fill=BG + (255,), anchor='lm')
     if ((p or {}).get('funnel') or {}).get('telegram'):
         f, line = fit_line(d, REEL_FUNNEL_TEXT, REEL_TEXT_W, 'mono', 28, 20)
-        d.text((M, y + 106), line, font=f, fill=IVORY + (255,))
+        d.text((M, y + 112), line, font=f, fill=IVORY + (255,))
 
 
 def _reel_layer(p, k, n, text, words=None):
@@ -1033,7 +1044,7 @@ def _sprites(p):
         if box: out.append((f, k, layer.crop(box), box[0], box[1] - OV_TOP))
     segs = plan(p); end = segs[-1]; per = period(p)
     layer = Image.new('RGBA', (W, H_REEL), (0, 0, 0, 0)); _follow(layer, p); box = layer.getbbox()
-    late = round((end['beat'] + (1 if end['beats'] > 2 else 0.5)) * per * FPS)  # the follow line answers one beat after the tagline
+    late = round((end['beat'] + end_follow_delay_beats(end)) * per * FPS)  # follow prompt lands after the closing thought
     out.append((late, len(segs) - 1, layer.crop(box), box[0], box[1] - OV_TOP))
     return out
 
@@ -1046,17 +1057,20 @@ def frames(p):
     for k, s in enumerate(segs):
         base = _reel_hud(p, k, n, done=False).crop((0, OV_TOP, W, OV_TOP + OV_H))
         mine = [list(x) + [False] for x in sprites if x[1] == k]
+        end_follow = s['frame'] + round(end_follow_delay_beats(segs[-1]) * period(p) * FPS) if k == n - 1 else -1
         x0, x1 = _segment(k, n)
         for f in range(s['frames']):
             g = s['frame'] + f
             for sp in mine:  # landed parts become part of the still base
-                if not sp[5] and g - sp[0] >= len(SLAM): _stamp(base, sp[2], sp[3], sp[4]); sp[5] = True
+                pop = SETTLE if k == 0 else END_POP if sp[0] >= end_follow else SLAM
+                if not sp[5] and g - sp[0] >= len(pop): _stamp(base, sp[2], sp[3], sp[4]); sp[5] = True
             im = base.copy()
             ImageDraw.Draw(im).rectangle((x0, REEL_TOP - 40 - OV_TOP, x0 + (x1 - x0) * (f + 1) / s['frames'], REEL_TOP - 33 - OV_TOP), fill=LIME + (255,))
             for f0, _, sprite, x, y, landed in mine:
                 age = g - f0
                 if landed or age < 0: continue
-                _pop(im, sprite, x, y, (SETTLE if k == 0 else SLAM)[age], k == 0)
+                pop = SETTLE if k == 0 else END_POP if f0 >= end_follow else SLAM
+                _pop(im, sprite, x, y, pop[age], k == 0)
             yield im
 
 
@@ -1126,8 +1140,8 @@ def sentence_starts(p):
 def sfx_cues(p):
     """Where the narrated reel's sound effects go, [(seconds, kind)] for sfx.build: an impact under the hook
     on the first frame, a whoosh on the cuts that open a sentence (not on the cuts inside one, and at least
-    2 s apart), a riser through the pause into the last sentence, and a whoosh onto the end card. Decision
-    points only; the on-screen edit uses editorial beats rather than transcript stat cards."""
+    2 s apart), a riser through the pause into the last sentence, a whoosh onto the end card, and a soft hit
+    when its follow button lands. Decision points only; the on-screen edit uses editorial beats rather than transcript stat cards."""
     if not narration(p): return []
     segs = plan(p); cuts = [s['frame'] / FPS for s in segs[1:-1]]; starts = sentence_starts(p); per = period(p)
     out = [(0.0, 'impact')]
@@ -1138,6 +1152,8 @@ def sfx_cues(p):
         if reveal is not None and abs(c - reveal) < 1.0: continue  # the riser owns that moment
         if all(abs(c - t) >= (0.5 if k == 'hit' else 2.0) for t, k in out if k != 'riser'): out.append((round(c, 3), 'whoosh'))
     out.append((round(segs[-1]['frame'] / FPS, 3), 'whoosh'))
+    end = segs[-1]
+    out.append((round(end['frame'] / FPS + end_follow_delay_beats(end) * per, 3), 'hit'))
     return sorted(out)
 
 

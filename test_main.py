@@ -582,8 +582,10 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(next(g for g in years if g['stat'])['stat'],2)  # "40 percent" is one figure
         # sound effects at decision points only; transcript stat timings are not visual beat cards
         cues=d.sfx_cues(p);kinds=[k for _,k in cues];cuts=[s['frame']/d.FPS for s in plan];starts=d.sentence_starts(p)
-        self.assertEqual(cues[0],(0.0,'impact'));self.assertEqual(kinds.count('impact'),1);self.assertEqual(kinds.count('riser'),1);self.assertEqual(kinds.count('hit'),0)
-        self.assertEqual(cues[-1],(round(plan[-1]['frame']/d.FPS,3),'whoosh'));self.assertIn((starts[-1],'riser'),cues);self.assertNotIn((round(stats[0]['start'],3),'hit'),cues)
+        self.assertEqual(cues[0],(0.0,'impact'));self.assertEqual(kinds.count('impact'),1);self.assertEqual(kinds.count('riser'),1);self.assertEqual(kinds.count('hit'),1)
+        self.assertIn((round(plan[-1]['frame']/d.FPS,3),'whoosh'),cues)
+        self.assertIn((round(plan[-1]['frame']/d.FPS+d.end_follow_delay_beats(plan[-1])*per,3),'hit'),cues)
+        self.assertIn((starts[-1],'riser'),cues);self.assertNotIn((round(stats[0]['start'],3),'hit'),cues)
         whoosh=[t for t,k in cues if k=='whoosh'];self.assertTrue(all(any(abs(t-c)<1e-3 for c in cuts[1:]) for t in whoosh))  # a whoosh is always on a cut
         self.assertTrue(all(any(abs(t-x)<=per/2+0.13 for x in starts[1:]) for t in whoosh[:-1]));self.assertTrue(all(b-a>=2.0 for a,b in zip(whoosh,whoosh[1:])))  # ...one that opens a sentence, never a flurry
         self.assertLess(len(whoosh),len(cuts)-1);self.assertEqual(d.sfx_cues(self.P),[])  # not every cut gets one; a reel without a voice has none

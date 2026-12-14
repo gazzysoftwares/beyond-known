@@ -106,7 +106,7 @@ Repository → Settings → Secrets and variables → Actions.
 | `VOICEOVER` | **set to `gemini`**: Gemini TTS narrates (free tier), Kokoro is the automatic fallback, captions are aligned word by word. `auto` (the code's default) = Kokoro only, nothing hosted is called; `off` = music only. Read "Narrated reels" |
 | `VOICE_GEMINI_NAME`, `GEMINI_TTS_MODEL`, `TTS_DAILY_REQUEST_LIMIT` | optional – `Puck` (the Gemini narrator: one of the 30 prebuilt voices; keep one), empty (= `gemini-3.8-flash-tts`, then `-lite`), `3` |
 | `VOICE_NAME`, `VOICE_SPEED`, `VOICE_PROSODY` | optional – `af_heart`, `1.15`, `on`: the Kokoro narrator (the fallback), its average reading speed, and the sentence-by-sentence read with pauses (`off` = one flat run) |
-| `REEL_SFX`, `REEL_END_LINE` | optional – `on` (generated whoosh/impact/riser under a narrated reel), `Follow Beyond Known` (the end card's line; the reel is also a YouTube Short, so name no platform) |
+| `REEL_SFX`, `REEL_END_LINE` | optional – `on` (generated whoosh/impact/riser under a narrated reel), `Follow for what's beyond` (the animated end-card button; the reel is also a YouTube Short, so name no platform) |
 | `REEL_VIDEO` | optional – `auto` (default: stock footage behind the reel when drafts are reviewed and a footage key is set), `true`, `false` (always the still photo) |
 | `REEL_MAX_SECONDS` | optional – `30`: the longest a narrated reel may be (the script is written for 15-25 s; never over 59, so it is always a valid Short). Raise it only together with a longer script |
 | `IG_AI_LABEL` | optional – `true`: narrated reels are published with Instagram's "AI info" label; `false` = you add it by hand |
@@ -276,7 +276,8 @@ Supabase project from pausing.
     (`sfx.py`, `REEL_SFX=off` removes them) are generated from noise and sine waves in plain Python, so
     there is nothing to license or credit: an impact on the first frame, a whoosh on the cuts that open a
     sentence (at least 2 s apart, never on every cut), a riser through the
-    pause into the last sentence and a whoosh onto the end card. They are mixed under the voice, never
+    pause into the last sentence, a whoosh onto the end card, and a soft hit when the follow button lands.
+    They are mixed under the voice, never
     ducked. The sum is brought to -14 LUFS in two passes.
   - *One master for Reels and YouTube Shorts*: text stays inside x 76-888, y 290-1200 of the 1080x1920
     frame. That clears Instagram's bars and Google's own safe-zone overlay for vertical video on YouTube
@@ -284,8 +285,9 @@ Supabase project from pausing.
     https://services.google.com/fh/files/misc/universalsafezones-youtube.pdf; it is published for ads, the
     strictest figures Google gives). Only the thin progress bar sits above it, and the text beat's pop is
     held inside the same column. Nothing in the frames names
-    a platform: the end card says "Follow Beyond Known" (`REEL_END_LINE` changes it) and, with the funnel,
-    "Daily brief + every source on Telegram" without "link in bio". A reel is never longer than 59 s,
+    a platform: the end card closes on "The story goes further" and lands an animated "Follow for what's beyond"
+    button (`REEL_END_LINE` changes its wording); with the funnel it also points to "Daily brief + every source on Telegram"
+    without "link in bio". The ending holds for about 2.5 seconds. A reel is never longer than 59 s,
     whatever `REEL_MAX_SECONDS` says. Uploading to YouTube is not built: it needs your Google OAuth client.
   - *Disclosure*: narrated reels send `is_ai_generated=true` to the Instagram media endpoint, and the
     caption credits say "Reel narration: AI-generated voice". If Meta explicitly reports that this
