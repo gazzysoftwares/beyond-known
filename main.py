@@ -1114,6 +1114,9 @@ def after_publish(st, job, part, mid, pending=0, trial_reel=True):
 
 def backfill_story(day, regular_reel=False):
     """Publish a missed Story for an already-approved regular Reel, with a persistent no-duplicate marker."""
+    # This command can run outside `daily()`, so establish its own deadline for the preflight and container wait.
+    if RUN.get('deadline') is None:
+        RUN['deadline']=time.monotonic()+limit('RUN_DEADLINE_MINUTES',17)*60
     if not re.fullmatch(r'\d{4}-\d{2}-\d{2}',str(day or '')): raise ValueError('story-backfill requires --day YYYY-MM-DD')
     if not regular_reel: raise ValueError('Confirm --regular-reel only after verifying this feed Reel is not a Trial Reel')
     if not ig_configured() or not enabled('AUTO_PUBLISH') or not on('IG_STORIES'):
@@ -1130,9 +1133,18 @@ def backfill_story(day, regular_reel=False):
             raise RuntimeError(f"Story backfill is already {marker['status']} for {day}; verify Instagram before retrying")
         urls=part_urls(job,'reel')
         if not urls: raise RuntimeError(f'No retained Reel media URL for {day}; cannot backfill its Story')
+        pending=1 if next_part(job) else 0
+        # These are known no-op conditions, not ambiguous publish attempts. Check them before writing the
+        # duplicate-prevention marker so a later run can retry when runtime/quota is available.
+        if time_left()<150:
+            LOG.info('Story backfill deferred for %s: not enough run time left',day);return
+        room=ig_publish_room()
+        if room is not None and room<=pending:
+            LOG.info("Story backfill deferred for %s: Instagram's publishing limit is kept for the feed post",day);return
+        if st.quota_used('ig:'+day,'ig_story')>=limit('IG_DAILY_STORY_LIMIT',2):
+            LOG.info('Story backfill deferred for %s: IG_DAILY_STORY_LIMIT reached',day);return
         package['_story_backfill']={'status':'sending','started_at':state_store.utcnow().isoformat()}
         st.update_job(day,str(job.get('run_id') or ''),package=package)
-        pending=1 if next_part(job) else 0
         sid=share_story(st,day,'reel',urls,pending,ai_label(package,'reel'),trial_reel=False)
         latest=st.get_job(day) or job;package=dict(latest.get('package') or package);posts=job_posts(latest)
         if sid:
