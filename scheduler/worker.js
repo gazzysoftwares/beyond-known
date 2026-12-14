@@ -6,7 +6,7 @@
 //
 // Secret: GH_TOKEN, a fine-grained GitHub token for this one repository with
 // "Actions: Read and write" and nothing else.
-// Cron triggers (UTC), kept in sync with .github/workflows/daily.yml:
+// Primary cron triggers (UTC); GitHub Actions has delayed backup crons in daily.yml:
 //   25 4 * * *   09:55 IST  make today's draft; it reaches Telegram around 10:00 IST
 //   23 13 * * *  18:53 IST  post the draft if it was approved
 //   47 15 * * *  21:17 IST  backup: post a late approval

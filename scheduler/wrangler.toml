@@ -5,7 +5,7 @@ preview_urls = false
 workers_dev = false
 
 [triggers]
-# UTC; keep in sync with .github/workflows/daily.yml
+# UTC primary times; GitHub Actions backup crons run 15 minutes later
 crons = ["25 4 * * *", "23 13 * * *", "47 15 * * *"]
 
 # Secret (never in this file): npx wrangler secret put GH_TOKEN

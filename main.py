@@ -1159,10 +1159,24 @@ CATEGORIES=['Space','Physics','Biology','Health & Mind','Earth & Climate','Math'
 SPONSOR_CATEGORIES={c.casefold() for c in CATEGORIES if c!=NO_SPONSOR}  # the only stories that may carry a sponsor
 def post_score(m):
     """Comparable per-reach spread score, so large accounts or formats do not win on raw volume alone."""
-    n=lambda k: m.get(k) if isinstance(m.get(k),(int,float)) else 0
+    if not isinstance(m,dict): return 0
+    def n(*keys):
+        for key in keys:
+            value=m.get(key)
+            if isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value): return value
+        return 0
     reach=n('reach')
     if reach<=0: return 0
-    return 100*(10*(n('shares')+n('saved')+n('reposts')) + 3*(n('comments') or n('comments_count')) + (n('likes') or n('like_count')))/reach
+    return 100*(10*(n('shares')+n('saved','saves')+n('reposts')) + 3*n('comments','comments_count') + n('likes','like_count'))/reach
+
+def scoreable_metrics(m):
+    """Require actual reach and the core interaction counts before comparing a post with another."""
+    if not isinstance(m,dict): return False
+    def valid(*keys):
+        return any(isinstance(m.get(k),(int,float)) and not isinstance(m.get(k),bool)
+                   and math.isfinite(m[k]) and m[k]>=0 for k in keys)
+    return (valid('reach') and m.get('reach',0)>0 and valid('likes','like_count')
+            and valid('comments','comments_count') and valid('saved','saves') and valid('shares') and valid('reposts'))
 
 def creative_feedback(posts):
     """Compact, format-specific Instagram guidance. Require three measured posts before suggesting a pattern."""
@@ -1242,8 +1256,12 @@ def performance(st):
     try: posts=st.post_performance((now().date()-dt.timedelta(days=limit('PERFORMANCE_DAYS',45))).isoformat())
     except Exception as e: LOG.warning('Performance data unavailable (%s)',e); return None
     measured_posts=posts
+    scoreable_posts=[row for row in measured_posts if scoreable_metrics(row.get('metrics') or {})]
+    if len(scoreable_posts)<3:
+        LOG.info('Performance unavailable: %s of %s posts have complete reach/interaction metrics',len(scoreable_posts),len(measured_posts))
+        return None
     stories={}
-    for row in measured_posts:
+    for row in scoreable_posts:
         p=dict(row,score=post_score(row.get('metrics') or {}))
         # A story may have a Reel and a carousel. Average their per-reach scores so its larger-reach
         # format cannot erase the other one; category comparisons then use one score per story.
@@ -1261,6 +1279,7 @@ def performance(st):
     top=sorted(posts,key=lambda p:-p['score'])[:3]
     LOG.info('Performance over %s posts: %s; viral niches: %s',len(posts),', '.join(f"{n['category']} x{n['lift']}" for n in niches),hot or 'none')
     return {'niches':niches,'viral_niches':hot,'top_posts':[{'topic':p['topic'],'category':p['category'],'lift':round(p['score']/avg,2)} for p in top],
+            'scoreable_posts':len(scoreable_posts),'analytics_coverage_pct':round(100*len(scoreable_posts)/len(measured_posts),1) if measured_posts else 0,
             'creative_guidance':creative_feedback(measured_posts)}
 
 def insights(mid, part=''):
@@ -1271,7 +1290,16 @@ def insights(mid, part=''):
     if part=='reel': names.extend(m for m in env('IG_REEL_INSIGHT_METRICS','ig_reels_avg_watch_time,ig_reels_video_view_total_time,reels_skip_rate').split(',') if m.strip())
     if part=='carousel': names.extend(m for m in env('IG_CAROUSEL_INSIGHT_METRICS','follows,profile_visits,profile_activity').split(',') if m.strip())
     names=list(dict.fromkeys(names))
-    read=lambda resp:{m['name']:(m.get('values') or [{}])[0].get('value') for m in resp.get('data',[])}
+    def read(resp):
+        out={}
+        for metric in resp.get('data') or []:
+            name=metric.get('name')
+            if not name: continue
+            total=(metric.get('total_value') or {}).get('value')
+            values=metric.get('values') or []
+            value=total if isinstance(total,(int,float)) and not isinstance(total,bool) else (values[0].get('value') if values else None)
+            if isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value): out[name]=value
+        return out
     try: return read(ig('GET',mid+'/insights',{'metric':','.join(names)}))
     except RuntimeError as e: LOG.info('Insights for %s in one request failed (%s); asking per metric',mid,e)
     out={};last=None
@@ -1291,7 +1319,21 @@ def collect_analytics(st):
             if not mid.isdigit(): continue
             try:
                 metrics=insights(mid,part)
-                if not metrics: metrics=ig('GET',mid,{'fields':'like_count,comments_count'})
+                metrics=dict(metrics or {})
+                fallback_error=''
+                if not metrics or not scoreable_metrics(metrics):
+                    try:
+                        fields=ig('GET',mid,{'fields':'like_count,comments_count'})
+                        for source,target in (('like_count','likes'),('comments_count','comments')):
+                            if target not in metrics and isinstance(fields.get(source),(int,float)) and not isinstance(fields.get(source),bool):
+                                metrics[target]=fields[source]
+                    except Exception as e: fallback_error=f'{type(e).__name__}: {e}'[:180]
+                missing=[key for key,aliases in (('reach',('reach',)),('likes',('likes','like_count')),
+                         ('comments',('comments','comments_count')),('saved',('saved','saves')),('shares',('shares',)),('reposts',('reposts',)))
+                         if not any(isinstance(metrics.get(k),(int,float)) and not isinstance(metrics.get(k),bool)
+                                    and math.isfinite(metrics[k]) and metrics[k]>=0 for k in aliases)]
+                metrics['_collection']={'status':'complete' if not missing else ('partial' if len(missing)<5 else 'unavailable'),
+                                        'missing':missing,'error':fallback_error or None}
                 st.upsert_analytics(mid,str(job['day']),{**metrics,'format':part})  # the format travels with the numbers
             except Exception as e: LOG.warning('Analytics for %s unavailable (%s)',mid,e)
 
@@ -1465,20 +1507,25 @@ def audience(breakdown):
 def post_stats(st, days=30):
     """Post reach, Reel retention, save/share rates and available profile conversion metrics by format."""
     rows=st.post_performance((now().date()-dt.timedelta(days=days)).isoformat())
-    n=lambda m,k: m.get(k) if isinstance(m.get(k),(int,float)) and not isinstance(m.get(k),bool) else 0
+    def n(m,k):
+        value=m.get(k)
+        return value if isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value) else 0
     by={}
     for r in rows: by.setdefault(post_format(r),[]).append(r.get('metrics') or {})
     engaged_reach=engaged=0
     for row in rows:
-        m=row.get('metrics') or {};r=n(m,'reach');values=[m.get(k) for k in ('saved','shares','reposts')]
+        m=row.get('metrics') or {};r=n(m,'reach');values=[m.get('saved',m.get('saves')),m.get('shares'),m.get('reposts')]
         if r>0 and all(isinstance(v,(int,float)) and not isinstance(v,bool) for v in values):
             engaged_reach+=r;engaged+=sum(values)
     def mean(items,key):
-        values=[m[key] for m in items if isinstance(m.get(key),(int,float)) and not isinstance(m.get(key),bool)]
+        values=[m[key] for m in items if isinstance(m.get(key),(int,float)) and not isinstance(m.get(key),bool) and math.isfinite(m[key])]
         return round(sum(values)/len(values),2) if values else None
     by_format={}
     for f,items in sorted(by.items()):
-        section={'posts':len(items),'avg_reach':round(sum(n(m,'reach') for m in items)/len(items)),
+        reach_values=[n(m,'reach') for m in items if isinstance(m.get('reach'),(int,float)) and not isinstance(m.get('reach'),bool) and math.isfinite(m['reach'])]
+        section={'posts':len(items),'posts_with_reach':len(reach_values),
+                 'avg_reach':round(sum(reach_values)/len(reach_values)) if reach_values else None,
+                 'posts_missing_core_metrics':sum(1 for m in items if not scoreable_metrics(m)),
                  'avg_views':mean(items,'views'),'avg_reposts':mean(items,'reposts')}
         if f=='reel':
             section['avg_watch_time_api_value']=mean(items,'ig_reels_avg_watch_time')
@@ -1504,9 +1551,12 @@ def post_stats(st, days=30):
             section['follows_per_profile_visit_pct']=round(sum(rates)/len(rates),2) if rates else None
         by_format[f]=section
     spread_rate=round(100*engaged/engaged_reach,2) if engaged_reach else None
-    out={'posts':len(rows),'by_format':by_format,
+    scored=[row for row in rows if scoreable_metrics(row.get('metrics') or {})]
+    out={'posts':len(rows),'scored_posts':len(scored),
+         'analytics_coverage_pct':round(100*len(scored)/len(rows),1) if rows else 0,
+         'by_format':by_format,
          'saves_shares_rate_pct':spread_rate,'saves_shares_reposts_rate_pct':spread_rate,'top_posts':[]}
-    for r in sorted(rows,key=lambda r:-post_score(r.get('metrics') or {}))[:3]:
+    for r in sorted(scored,key=lambda r:-post_score(r.get('metrics') or {}))[:3]:
         m=r.get('metrics') or {};item={'topic':r.get('topic',''),'format':post_format(r),'day':str(r.get('day')),'reach':n(m,'reach'),'saves':n(m,'saved'),'shares':n(m,'shares'),'reposts':n(m,'reposts')}
         try: item['url']=str(ig('GET',str(r.get('media_id')),{'fields':'permalink'}).get('permalink') or '') if str(r.get('media_id') or '').isdigit() else ''
         except Exception: item['url']=''

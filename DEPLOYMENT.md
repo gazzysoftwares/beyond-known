@@ -5,7 +5,7 @@ make a draft, send it to you on Telegram for approval, post what you approved, w
 Supabase, delete temporary media, and exit.
 
 ```
-GitHub Actions (cron 04:25 / 13:23 / 15:47 UTC + manual dispatch, 20-min timeout, one run at a time)
+GitHub Actions (backup cron 04:40 / 13:38 / 16:02 UTC + manual dispatch; Cloudflare primary dispatches at 04:25 / 13:23 / 15:47 UTC; 20-min timeout, one run at a time)
   └─ python main.py run
        ├─ preflight: config, fonts, FFmpeg            (before claiming the day, so no attempt is wasted)
        ├─ publish drafts you APPROVED (exact uploaded files) · expire unanswered drafts (REVIEW_HOURS=36)
@@ -129,12 +129,13 @@ With the GitHub CLI (it prompts for the value, so it never appears in shell hist
 
 ## 3. Workflows
 
-- `.github/workflows/daily.yml`: runs at 04:25 UTC (09:55 IST: today's draft is made and reaches Telegram around 10:00 IST for
-  review), 13:23 UTC (18:53 IST: posts the reel if the draft is approved) and 15:47 UTC (21:17 IST: posts
-  the carousel of the same story, 2 h 24 min later; or the reel of a late approval, whose carousel then
-  goes out with the next morning's run). Every run first publishes what is approved and due, then makes
-  today's draft if none exists; a run with nothing to do exits in seconds. No new cron is needed for
-  the second post or the weekly media kit, so the Cloudflare scheduler (`scheduler/`) is unchanged.
+- Cloudflare (`scheduler/`) dispatches the primary GitHub runs at 04:25 UTC (09:55 IST: today's draft
+  reaches Telegram around 10:00 IST), 13:23 UTC (18:53 IST: posts an approved Reel) and 15:47 UTC
+  (21:17 IST: posts the carousel of the same story, at least 2 h later). GitHub's own schedules are
+  delayed backups at 04:40, 13:38 and 16:02 UTC, reducing same-minute duplicate starts while retaining
+  recovery if a Cloudflare dispatch is missed. Every run first reconciles an interrupted Instagram
+  publish and posts approved work that is due; it makes today's draft if none exists. A run with
+  nothing to do exits quickly. The two schedulers intentionally use different minutes.
   The two evening runs are 2 h 24 min apart and the gap is 2 h: if the 18:53 run starts more than about
   20 minutes late, the carousel moves to the next morning's run (lower `POST_GAP_MINUTES` to avoid that). Also on **Run workflow** (manual dispatch) with `mode`:
   - `sources`: lists the channels (including folder channels) and how many recent posts each has. No AI, no database.
