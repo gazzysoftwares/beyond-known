@@ -365,7 +365,11 @@ per API request; the reader pages through recent comments over subsequent runs.
 **Trial reels** (`IG_TRIAL_REELS`, off). Meta's publishing API accepts `trial_params` on a reel
 container: the reel is shown to non-followers only until it "graduates" (`manual`: you do it in the
 app; `auto`: Instagram does it if the reel performs well, `SS_PERFORMANCE`). Off by default: with it
-on, followers don't see the reel (and its Story is skipped), so turn it on only as an experiment.
+on, followers don't see the reel (and its Story is skipped), so turn it on only as an experiment. If
+Meta explicitly rejects a Trial Reel because the account is ineligible (error subcode `2207081` or
+the matching user message), the approved video is retried once as a regular Reel. Other permission
+errors are not retried with changed settings. Error logs retain Meta's subcode and user-facing detail
+so a real token or app-access problem can be distinguished from feature eligibility.
 
 **Telegram funnel.** The channel in `TELEGRAM_POST_CHAT_ID` is the audience the account owns (it does
 not depend on Instagram's algorithm). When it is set, every caption gets one short rotating line that

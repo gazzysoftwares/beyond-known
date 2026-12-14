@@ -890,13 +890,20 @@ def ig_host(token):
 
 class IGError(RuntimeError):
     """An Instagram API error with Meta's error code, so callers can tell a missing permission from a fault."""
-    def __init__(self, message, code=None, status=None):
-        super().__init__(message);self.code,self.status=code,status
+    def __init__(self, message, code=None, status=None, subcode=None, user_message=''):
+        super().__init__(message);self.code,self.status,self.subcode=code,status,subcode;self.user_message=user_message
     @property
     def permission(self):
         """True when Meta says the token may not do this (code 10 / 200-299, or HTTP 403)."""
         c=self.code if isinstance(self.code,int) else -1
         return c in (3,10) or 200<=c<300 or self.status==403
+
+def trial_reel_ineligible(error):
+    """Meta uses code 10 for both permission failures and Trial Reel eligibility; distinguish the latter."""
+    if not isinstance(error,IGError): return False
+    detail=error.user_message.casefold()
+    return error.subcode==2207081 or ('trial reel' in detail and 'follower' in detail and
+                                      any(word in detail for word in ('require','eligible','meet')))
 
 def ig(method,path,params):
     ver=env('IG_API_VERSION');token=RUN.get('ig_token') or env('IG_ACCESS_TOKEN')
@@ -906,7 +913,14 @@ def ig(method,path,params):
         try: err=r.json().get('error') or {}
         except ValueError: err={}
         detail=re.sub(r"[^\w .,:;()'/-]","",str(err.get('message') or ''))[:160]  # Meta's reason, never the token
-        raise IGError(f'Instagram HTTP {r.status_code}'+(f" (code {err.get('code')}: {detail})" if detail else '')+'; inspect Meta app permissions and media settings',err.get('code'),r.status_code)
+        user_message=re.sub(r"[^\w .,:;()'/-]","",str(err.get('error_user_msg') or ''))[:220]
+        code,subcode=err.get('code'),err.get('error_subcode')
+        diagnostics=[]
+        if code is not None: diagnostics.append(f'code {code}')
+        if subcode is not None: diagnostics.append(f'subcode {subcode}')
+        if detail: diagnostics.append(detail)
+        if user_message: diagnostics.append(f'Meta detail: {user_message}')
+        raise IGError(f'Instagram {method} {path} HTTP {r.status_code}'+(' ('+'; '.join(diagnostics)+')' if diagnostics else '')+'; inspect the Meta error details and required app/account access',code,r.status_code,subcode,user_message)
     return r.json()
 
 def wait_container(cid, cap=None):
@@ -966,7 +980,14 @@ def create_container(urls,fmt,cap,partner=None,label=None):
         for child in children: wait_container(child)
         params={'media_type':'CAROUSEL','children':','.join(children),'caption':cap}
     def make(extra):
-        cid=ig('POST',user+'/media',{**params,**extra})['id'];wait_container(cid);return cid
+        try: cid=ig('POST',user+'/media',{**params,**extra})['id']
+        except IGError as e:
+            if not params.get('trial_params') or not trial_reel_ineligible(e): raise
+            LOG.warning('Instagram account is not eligible for a Trial Reel (%s); retrying as a regular Reel',e)
+            review.notify('ℹ️ Instagram says this account is not currently eligible for a Trial Reel. This approved video is being published as a regular Reel instead.')
+            params.pop('trial_params',None);params['share_to_feed']='true'
+            cid=ig('POST',user+'/media',{**params,**extra})['id']
+        wait_container(cid);return cid
     if label:
         # Retry without the label only when Meta explicitly says the parameter is unsupported. A permission
         # denial or a processing failure must not trigger an unlabelled retry.
@@ -974,7 +995,7 @@ def create_container(urls,fmt,cap,partner=None,label=None):
         except IGError as e:
             if not unsupported_ai_label_parameter(e):
                 if e.permission:
-                    review.notify('⚠️ Instagram denied permission while creating today\'s AI-labelled reel. Check that the Meta app and IG_ACCESS_TOKEN have Instagram content-publishing access, then regenerate the token. The reel was not retried without its AI label.')
+                    review.notify(f'⚠️ Instagram denied the reel container request ({e}). Check the reported Meta subcode, app access and account eligibility. The reel was not retried without its AI label.')
                 raise
             LOG.warning('Instagram does not support the is_ai_generated parameter (%s); retrying without it',e)
             review.notify('⚠️ This Instagram API version rejected the "AI info" parameter on today\'s narrated reel. It will retry without the parameter; the caption still discloses the AI voice. Add Instagram\'s AI label by hand after publishing.')
