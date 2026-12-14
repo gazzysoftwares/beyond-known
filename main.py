@@ -966,7 +966,7 @@ def unsupported_ai_label_parameter(error):
     return (isinstance(error,IGError) and error.code==100 and 'is_ai_generated' in msg and
             any(term in msg for term in ('unsupported','unknown','not supported','invalid parameter')))
 
-def create_container(urls,fmt,cap,partner=None,label=None):
+def create_container(urls,fmt,cap,partner=None,label=None,result=None):
     user=env('IG_USER_ID')
     if not user.isdigit(): raise RuntimeError('Set numeric IG_USER_ID')
     if len(cap)>2200: raise ValueError('Caption exceeds 2200 characters')
@@ -986,6 +986,7 @@ def create_container(urls,fmt,cap,partner=None,label=None):
             LOG.warning('Instagram account is not eligible for a Trial Reel (%s); retrying as a regular Reel',e)
             review.notify('ℹ️ Instagram says this account is not currently eligible for a Trial Reel. This approved video is being published as a regular Reel instead.')
             params.pop('trial_params',None);params['share_to_feed']='true'
+            if isinstance(result,dict): result['trial_reel_fallback']=True
             cid=ig('POST',user+'/media',{**params,**extra})['id']
         wait_container(cid);return cid
     if label:
@@ -1063,14 +1064,14 @@ def record_post(job, part, mid, note=''):
     p['posts']=posts
     return p,any(x not in posts for x in job_parts(job))
 
-def share_story(st, day, part, urls, pending=0, label=None):
+def share_story(st, day, part, urls, pending=0, label=None, trial_reel=True):
     """Best effort: put the post that just went live into the Stories tray as well (the reel's video, or the
     carousel's cover), from the same uploaded file. Stories count toward Instagram's publishing limit, so
     one is only made when that limit still has room for the feed posts this story is waiting on (`pending`),
     and Stories have their own daily counter: they never use a feed slot. Returns the Story id or ''."""
     if not on('IG_STORIES') or not urls: return ''
     try:
-        if part=='reel' and trial_reels(): LOG.info('Story skipped: a trial reel is not shown to followers yet');return ''
+        if part=='reel' and trial_reel and trial_reels(): LOG.info('Story skipped: a Trial Reel is not shown to followers yet');return ''
         if time_left()<150: LOG.info('Story skipped: not enough run time left');return ''
         room=ig_publish_room()
         if room is not None and room<=pending: LOG.info("Story skipped: Instagram's publishing limit is kept for the feed posts");return ''
@@ -1100,16 +1101,50 @@ def seed_comment(mid, question):
     except Exception as e: LOG.warning('First comment on %s skipped: %s',mid,e)
     return ''
 
-def after_publish(st, job, part, mid, pending=0):
+def after_publish(st, job, part, mid, pending=0, trial_reel=True):
     """Follow-ups to a feed post that has just gone live and been recorded: its Story and its first comment.
     They run once, in the run that published the post, and never from a retry or a reconcile, so neither can
     repeat. Each is best effort: a failure is logged and never fails the run or the post."""
     out={}
-    sid=share_story(st,str(job['day']),part,part_urls(job,part),pending,ai_label(job.get('package') or {},part))
+    sid=share_story(st,str(job['day']),part,part_urls(job,part),pending,ai_label(job.get('package') or {},part),trial_reel=trial_reel)
     if sid: out['story']=sid
     cid=seed_comment(mid,(job.get('package') or {}).get('question'))
     if cid: out['comment']=cid
     return out
+
+def backfill_story(day, regular_reel=False):
+    """Publish a missed Story for an already-approved regular Reel, with a persistent no-duplicate marker."""
+    if not re.fullmatch(r'\d{4}-\d{2}-\d{2}',str(day or '')): raise ValueError('story-backfill requires --day YYYY-MM-DD')
+    if not regular_reel: raise ValueError('Confirm --regular-reel only after verifying this feed Reel is not a Trial Reel')
+    if not ig_configured() or not enabled('AUTO_PUBLISH') or not on('IG_STORIES'):
+        raise RuntimeError('Story backfill requires configured Instagram publishing and IG_STORIES=true')
+    st=state_store.open_store(ROOT);st.check_schema()
+    try:
+        job=st.get_job(day)
+        if not job or job.get('status') not in ('approved','published'): raise RuntimeError(f'No approved or published post exists for {day}')
+        package=dict(job.get('package') or {});posts=job_posts(job);reel=dict(posts.get('reel') or {})
+        if not str(reel.get('media') or '').isdigit(): raise RuntimeError(f'No published Reel is recorded for {day}')
+        if reel.get('story'): LOG.info('Reel Story already exists for %s (%s); nothing to do',day,reel['story']);return
+        marker=package.get('_story_backfill') or {}
+        if marker.get('status') in ('sending','published','needs_manual_check'):
+            raise RuntimeError(f"Story backfill is already {marker['status']} for {day}; verify Instagram before retrying")
+        urls=part_urls(job,'reel')
+        if not urls: raise RuntimeError(f'No retained Reel media URL for {day}; cannot backfill its Story')
+        package['_story_backfill']={'status':'sending','started_at':state_store.utcnow().isoformat()}
+        st.update_job(day,str(job.get('run_id') or ''),package=package)
+        pending=1 if next_part(job) else 0
+        sid=share_story(st,day,'reel',urls,pending,ai_label(package,'reel'),trial_reel=False)
+        latest=st.get_job(day) or job;package=dict(latest.get('package') or package);posts=job_posts(latest)
+        if sid:
+            posts['reel']={**(posts.get('reel') or {}),'story':sid}
+            package['posts']=posts
+            package['_story_backfill']={'status':'published','story':sid,'finished_at':state_store.utcnow().isoformat()}
+            LOG.info('Backfilled the Reel Story for %s as %s',day,sid)
+        else:
+            package['_story_backfill']={'status':'needs_manual_check','finished_at':state_store.utcnow().isoformat()}
+            LOG.warning('Story backfill for %s did not confirm publication; verify Instagram before retrying',day)
+        st.update_job(day,str(latest.get('run_id') or ''),package=package)
+    finally: st.close()
 
 def reserve_publish(st, day):
     """Charge one of the day's feed slots (IG_DAILY_PUBLISH_LIMIT, 2: the reel and the carousel) ONCE per
@@ -1987,7 +2022,8 @@ def publish_approved(st, host, run_id, today):
                 LOG.info('Instagram %s for %s waits: %s',part,day,'the gap between the posts of one story' if wait else 'its publish slot is used');continue
             if ig_on and not ig_done:
                 reserved=bool(job.get('container'))  # an interrupted attempt already charged the slot
-                cid=create_container(part_urls(job,part),part,cap,paid_label(p),ai_label(p,part))
+                container_result={}
+                cid=create_container(part_urls(job,part),part,cap,paid_label(p),ai_label(p,part),container_result)
                 check_deadline('publishing')
                 st.update_job(day,run_id,container=cid)  # saved before the slot is charged: a crash can't lose the slot
                 if not reserved: reserve_publish(st,day)
@@ -1995,10 +2031,11 @@ def publish_approved(st, host, run_id, today):
                 mid=publish_container(cid)
                 # This format is done; the job is finished below once every format and destination is. The
                 # container is cleared when another format follows, so that one charges its own slot.
-                p,more=record_post(job,part,mid)
+                p,more=record_post(job,part,mid,'published as a regular Reel after Trial Reel ineligibility' if container_result.get('trial_reel_fallback') else '')
                 st.update_job(day,run_id,status='approved',media=job.get('media') or mid,package=p,**({'container':''} if more else {}))
                 posted=True;LOG.info('Published the %s of approved draft %s to Instagram as %s',part,day,mid)
-                extra=after_publish(st,dict(job,package=p),part,mid,pending=1 if more else 0)
+                extra=after_publish(st,dict(job,package=p),part,mid,pending=1 if more else 0,
+                                    trial_reel=not container_result.get('trial_reel_fallback',False))
                 if extra:
                     p['posts'][part].update(extra)
                     try: st.update_job(day,run_id,package=p)
@@ -2145,7 +2182,8 @@ def daily(force_format=None):
             elif host:
                 if st.quota_used('ig:'+day,'ig_publish')>=limit('IG_DAILY_PUBLISH_LIMIT',2): raise QuotaExceeded('IG_DAILY_PUBLISH_LIMIT already used today')
                 urls={f:upload(st,host,day,made[f]) for f in fmts};part=fmts[0]
-                cid=create_container(urls[part],part,cap,paid_label(p),ai_label(p,part))
+                container_result={}
+                cid=create_container(urls[part],part,cap,paid_label(p),ai_label(p,part),container_result)
                 check_deadline('publishing')
                 reserve_publish(st,day)
                 # Persist the container BEFORE publishing: an interruption is then reconcilable, never re-posted.
@@ -2157,10 +2195,11 @@ def daily(force_format=None):
                               **({'telegram_post':'off'} if len(fmts)>1 else {}))
                 mid=publish_container(cid)
                 job={'day':day,'format':fmt,'package':p,'media_urls':urls}
-                p,more=record_post(job,part,mid)
+                p,more=record_post(job,part,mid,'published as a regular Reel after Trial Reel ineligibility' if container_result.get('trial_reel_fallback') else '')
                 st.update_job(day,run_id,status='approved' if more else 'published',media=mid,package=p,lease_expires=None,**({'container':''} if more else {}))
                 outcome='published';LOG.info('Published the %s as %s',part,mid)
-                extra=after_publish(st,dict(job,package=p),part,mid,pending=1 if more else 0)
+                extra=after_publish(st,dict(job,package=p),part,mid,pending=1 if more else 0,
+                                    trial_reel=not container_result.get('trial_reel_fallback',False))
                 if extra:
                     p['posts'][part].update(extra)
                     try: st.update_job(day,run_id,package=p)
@@ -2301,8 +2340,10 @@ def demo(fmt):
 def main():
     logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(message)s')
     a=argparse.ArgumentParser(description='Beyond Known daily studio')
-    a.add_argument('command',choices=['sources','run','check','migrate','daemon','demo','telegram-setup','refresh-audio','pin-latest','image-test','draft-test','media-kit'])
+    a.add_argument('command',choices=['sources','run','check','migrate','daemon','demo','telegram-setup','refresh-audio','pin-latest','image-test','draft-test','media-kit','story-backfill'])
     a.add_argument('--format',choices=['carousel','reel','both'])
+    a.add_argument('--day',help='story-backfill: approved/published story date YYYY-MM-DD')
+    a.add_argument('--regular-reel',action='store_true',help='story-backfill: confirm the Reel was published to the normal feed, not as a Trial Reel')
     a.add_argument('--media',action='store_true',help='check: also upload, verify and delete a probe file')
     a.add_argument('--ai',action='store_true',help='check: also send one tiny request to the AI provider')
     a.add_argument('--summary',action='store_true',help='sources: only channel names and counts')
@@ -2319,6 +2360,7 @@ def main():
     elif args.command=='pin-latest': pin_latest()
     elif args.command=='draft-test': draft_test()
     elif args.command=='media-kit': media_kit_now()
+    elif args.command=='story-backfill': backfill_story(args.day,args.regular_reel)
     elif args.command=='image-test':
         OUT.mkdir(exist_ok=True)
         try:

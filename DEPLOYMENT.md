@@ -369,7 +369,11 @@ on, followers don't see the reel (and its Story is skipped), so turn it on only 
 Meta explicitly rejects a Trial Reel because the account is ineligible (error subcode `2207081` or
 the matching user message), the approved video is retried once as a regular Reel. Other permission
 errors are not retried with changed settings. Error logs retain Meta's subcode and user-facing detail
-so a real token or app-access problem can be distinguished from feature eligibility.
+so a real token or app-access problem can be distinguished from feature eligibility. When a Trial
+Reel falls back to a normal Reel, its Story can be shared as usual. If a regular Reel was already
+published but its Story was skipped before this fallback was recognized, use workflow mode
+`story-backfill`, provide its date, and confirm `regular_reel=true`. The backfill stores a sending
+marker before publishing and refuses to blindly retry an ambiguous attempt.
 
 **Telegram funnel.** The channel in `TELEGRAM_POST_CHAT_ID` is the audience the account owns (it does
 not depend on Instagram's algorithm). When it is set, every caption gets one short rotating line that

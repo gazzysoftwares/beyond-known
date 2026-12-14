@@ -14,9 +14,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'sources = list channels/posts found (no AI, no DB); check = config/DB/quotas; check-media = + storage probe; check-ai = + one AI request; draft-test = write a draft and print it (nothing saved, sent or posted); media-kit = build the sponsor media kit now and send it to Telegram; run = full daily run'
+        description: 'sources = list channels/posts found; check = config/DB/quotas; check-media = + storage probe; check-ai = + one AI request; draft-test = print a draft; media-kit = build sponsor media kit; story-backfill = publish the approved Reel as a Story after confirming it was a regular Reel; run = full daily run'
         type: choice
-        options: [check, check-media, check-ai, run, sources, telegram-setup, refresh-audio, pin-latest, image-test, draft-test, media-kit]
+        options: [check, check-media, check-ai, run, sources, telegram-setup, refresh-audio, pin-latest, image-test, draft-test, media-kit, story-backfill]
         default: check
       format:
         description: 'Content format override'
@@ -24,9 +24,14 @@ on:
         options: [auto, both, carousel, reel]
         default: auto
       day:
-        description: 'Test only: run for this day (YYYY-MM-DD, e.g. 2000-01-01) instead of today'
+        description: 'Run date for test/backfill modes (YYYY-MM-DD); story-backfill requires the approved Reel date'
         required: false
         default: ''
+      regular_reel:
+        description: 'Required confirmation for story-backfill: the Reel is a regular feed Reel, not a Trial Reel'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -125,6 +130,7 @@ jobs:
       SPONSOR_PAID_LABEL: ${{ vars.SPONSOR_PAID_LABEL }}
       MEDIA_KIT_DAYS: ${{ vars.MEDIA_KIT_DAYS }}
       RUN_DAY: ${{ github.event_name != 'schedule' && inputs.day || '' }}
+      REGULAR_REEL: ${{ github.event_name != 'schedule' && inputs.regular_reel || false }}
       MODE: ${{ github.event_name == 'schedule' && 'run' || inputs.mode }}
       FORMAT: ${{ github.event_name == 'schedule' && 'auto' || inputs.format }}
     steps:
@@ -250,6 +256,10 @@ jobs:
             image-test) python main.py image-test ;;
             draft-test) python main.py draft-test ;;
             media-kit) python main.py media-kit ;;
+            story-backfill)
+              [ -n "$RUN_DAY" ] || { echo 'story-backfill requires the day input'; exit 2; }
+              [ "$REGULAR_REEL" = "true" ] || { echo 'story-backfill requires regular_reel confirmation'; exit 2; }
+              python main.py story-backfill --day "$RUN_DAY" --regular-reel ;;
             *) python main.py check $fmt ;;
           esac
 
