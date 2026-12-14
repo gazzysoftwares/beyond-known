@@ -5,7 +5,7 @@ make a draft, send it to you on Telegram for approval, post what you approved, w
 Supabase, delete temporary media, and exit.
 
 ```
-GitHub Actions (backup cron 04:40 / 13:38 / 16:02 UTC + manual dispatch; Cloudflare primary dispatches at 04:25 / 13:23 / 15:47 UTC; 20-min timeout, one run at a time)
+GitHub Actions (backup cron 04:40 / 13:38 / 16:30 UTC + manual dispatch; Cloudflare primary dispatches at 04:25 / 13:23 / 15:47 UTC; 20-min timeout, one run at a time)
   └─ python main.py run
        ├─ preflight: config, fonts, FFmpeg            (before claiming the day, so no attempt is wasted)
        ├─ publish drafts you APPROVED (exact uploaded files) · expire unanswered drafts (REVIEW_HOURS=36)
@@ -132,8 +132,9 @@ With the GitHub CLI (it prompts for the value, so it never appears in shell hist
 - Cloudflare (`scheduler/`) dispatches the primary GitHub runs at 04:25 UTC (09:55 IST: today's draft
   reaches Telegram around 10:00 IST), 13:23 UTC (18:53 IST: posts an approved Reel) and 15:47 UTC
   (21:17 IST: posts the carousel of the same story, at least 2 h later). GitHub's own schedules are
-  delayed backups at 04:40, 13:38 and 16:02 UTC, reducing same-minute duplicate starts while retaining
-  recovery if a Cloudflare dispatch is missed. Every run first reconciles an interrupted Instagram
+  delayed backups at 04:40, 13:38 and 16:30 UTC, reducing same-minute duplicate starts while retaining
+  recovery if a Cloudflare dispatch is missed. The later final backup also leaves time for the required
+  two-hour gap after a Reel before it attempts the carousel. Every run first reconciles an interrupted Instagram
   publish and posts approved work that is due; it makes today's draft if none exists. A run with
   nothing to do exits quickly. The two schedulers intentionally use different minutes.
   The two evening runs are 2 h 24 min apart and the gap is 2 h: if the 18:53 run starts more than about

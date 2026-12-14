@@ -8,9 +8,10 @@ on:
     # 04:25 UTC = 09:55 IST: today's draft is made (2-5 min) and reaches Telegram around 10:00 IST.
     # Cloudflare dispatches the primary runs at 04:25 / 13:23 / 15:47 UTC.
     # These are delayed backups, so both schedulers do not start the same work at the same minute.
+    # The last backup is delayed to 16:30 UTC to let a Reel posted at the 13:23 slot reach the 2-hour carousel gap.
     - cron: '40 4 * * *'
     - cron: '38 13 * * *'
-    - cron: '2 16 * * *'
+    - cron: '30 16 * * *'
   workflow_dispatch:
     inputs:
       mode:
