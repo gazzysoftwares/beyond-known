@@ -101,7 +101,7 @@ Repository → Settings → Secrets and variables → Actions.
 | `REQUIRE_APPROVAL`, `REVIEW_HOURS`, `IMAGES` | optional – `true`, `36`, `true` |
 | `QUIET_HOURS` | optional – `23-8` (IST hours when nothing posts; an approval made then waits for the next daytime run), `off` to disable |
 | `TELEGRAM_CHANNELS` | optional – empty = built-in 16 channels (@scihubAI and the 15 channels of the "Tech" folder). `TELEGRAM_FOLDERS` accepts `t.me/addlist/…` links, but Telegram's public folder page doesn't list its channels, so list @usernames instead |
-| `VIRAL_LIFT`, `PERFORMANCE_DAYS` | optional – `1.5`, `45`: how much better than average a niche must do, over how many days, to be kept going |
+| `VIRAL_LIFT`, `PERFORMANCE_DAYS` | optional – `1.5`, `45`: directional category outperformance threshold and lookback; needs at least two measured stories per category and is not proof of virality |
 | `CONTENT_FORMAT` | optional – `both` (default: one approved story is posted as a reel and, at a later run, as a carousel), `reel`, `carousel` (that format only) or `alternate` (one format a day). **If this variable is set to `alternate` from before, delete it or set `both`** |
 | `VOICEOVER` | **set to `gemini`**: Gemini TTS narrates (free tier), Kokoro is the automatic fallback, captions are aligned word by word. `auto` (the code's default) = Kokoro only, nothing hosted is called; `off` = music only. Read "Narrated reels" |
 | `VOICE_GEMINI_NAME`, `GEMINI_TTS_MODEL`, `TTS_DAILY_REQUEST_LIMIT` | optional – `Puck` (the Gemini narrator: one of the 30 prebuilt voices; keep one), empty (= `gemini-3.8-flash-tts`, then `-lite`), `3` |
