@@ -5,7 +5,7 @@ Backends: supabase (Storage, default when SUPABASE_URL is set), cloudinary (free
 Objects are short-lived: they are deleted after Instagram ingests them.
 """
 from __future__ import annotations
-import hashlib, os, time, uuid
+import hashlib, os, re, time, uuid
 from pathlib import Path
 from urllib.parse import quote
 import requests
@@ -34,13 +34,53 @@ def open_media():
     raise RuntimeError('Configure media hosting: Supabase Storage, Cloudinary or S3 (see .env.example)')
 
 
-def verify_public(url):
+SAMPLE = 4096
+
+
+def fingerprint(path, url):
+    """Bind a reviewed URL to the local file without storing a second copy."""
+    with path.open('rb') as f:
+        prefix = f.read(SAMPLE)
+    return {'url_hash': hashlib.sha256(url.encode()).hexdigest(), 'size': path.stat().st_size,
+            'prefix': hashlib.sha256(prefix).hexdigest(), 'type': content_type(path)}
+
+
+def verify_public(url, expected):
     if not url.startswith('https://'): raise ValueError('Public media URL must be HTTPS')
+    if hashlib.sha256(url.encode()).hexdigest() != expected['url_hash']:
+        raise ValueError('The uploaded URL or slide order changed after review')
+    size = expected['size']
+    count = min(size, SAMPLE)
+    if count < 12: raise ValueError('Empty or incomplete local media')
+    headers = {'Range': f'bytes=0-{count-1}', 'Accept-Encoding': 'identity'}
     for attempt in range(3):
-        r = requests.head(url, timeout=20, allow_redirects=True)
-        if r.ok: return
-        time.sleep(2 * (attempt + 1))
-    r.raise_for_status()
+        try:
+            with requests.get(url, headers=headers, stream=True, timeout=(5, 12)) as r:
+                if r.status_code not in (200, 206):
+                    raise RuntimeError(f'Media host returned HTTP {r.status_code}')
+                kind = r.headers.get('Content-Type', '').split(';')[0].strip().lower()
+                if kind not in ('', 'application/octet-stream', expected['type']):
+                    raise ValueError('Unexpected media content type')
+                if r.status_code == 206:
+                    match = re.fullmatch(r'bytes 0-(\d+)/(\d+)', r.headers.get('Content-Range', ''))
+                    if not match or (int(match[1]), int(match[2])) != (count-1, size):
+                        raise ValueError('Unexpected media range or file size')
+                elif 'Content-Length' in r.headers and r.headers['Content-Length'] != str(size):
+                    raise ValueError('Uploaded file size changed')
+                # Some hosts ignore Range or split the prefix across transfer chunks.
+                prefix = bytearray()
+                for chunk in r.iter_content(chunk_size=count):
+                    prefix.extend(chunk[:count-len(prefix)])
+                    if len(prefix) == count: break
+                valid = prefix[4:8] == b'ftyp' if expected['type'] == 'video/mp4' else prefix.startswith(b'\xff\xd8\xff')
+                if not valid or hashlib.sha256(prefix).hexdigest() != expected['prefix']:
+                    raise ValueError('Uploaded media does not match the rendered file')
+                return
+        except (requests.RequestException, RuntimeError) as exc:
+            if attempt == 2:
+                reason = type(exc).__name__ if isinstance(exc, requests.RequestException) else str(exc)
+                raise RuntimeError(f'Public media unavailable ({reason})') from None
+            time.sleep(2 * (attempt + 1))
 
 
 class SupabaseMedia:

@@ -113,7 +113,7 @@ class PerformanceTests(unittest.TestCase):
     def post(self, day, cat, reach, shares=0, status='published'):
         self.st.claim(day, 'r', 60, 2)
         self.st.update_job(day, 'r', status=status, topic='T ' + day, package={'category': cat}, media='1' + day.replace('-', ''))
-        self.st.upsert_analytics('1' + day.replace('-', ''), day, {'reach': reach, 'shares': shares})
+        self.st.upsert_analytics('1' + day.replace('-', ''), day, {'reach': reach, 'shares': shares, 'saved': 0, 'likes': 0, 'comments': 0, 'reposts': 0})
     def test_viral_niche_detected_and_passed_to_ai(self):
         today = main.now().date()
         d = lambda n: (today - main.dt.timedelta(days=n)).isoformat()
@@ -184,10 +184,14 @@ class DailyRunTests(unittest.TestCase):
         j = self.job(); self.assertEqual((j['status'], j['media']), ('published', '90001'))
         self.assertEqual(sorted(self.host.deleted), sorted(self.host.uploaded))  # temporary media removed
         st = store.open_store(Path(self.dir.name))
-        self.assertEqual(st.active_media(), []); self.assertEqual(st.quota_used('ig:' + j['day'], 'ig_publish'), 1)
-        self.assertEqual(json.loads(st.db.execute('SELECT metrics FROM analytics').fetchone()[0]), {'reach': 42, 'format': 'carousel'})
-        self.assertGreater(st.db.execute('SELECT COUNT(*) FROM run_events').fetchone()[0], 0)
-        st.close()
+        try:
+            self.assertEqual(st.active_media(), []); self.assertEqual(st.quota_used('ig:' + j['day'], 'ig_publish'), 1)
+            metrics = json.loads(st.db.execute('SELECT metrics FROM analytics').fetchone()[0])
+            self.assertEqual((metrics['reach'], metrics['format']), (42, 'carousel'))
+            self.assertEqual(metrics['_collection']['missing'], ['likes', 'comments', 'saved', 'shares', 'reposts'])
+            self.assertFalse(main.scoreable_metrics(metrics))
+            self.assertGreater(st.db.execute('SELECT COUNT(*) FROM run_events').fetchone()[0], 0)
+        finally: st.close()
 
     def test_interrupted_publish_is_reconciled_not_reposted(self):
         with patch.object(main, 'ig', FakeIG(publish_error=True)):
@@ -236,6 +240,15 @@ class DailyRunTests(unittest.TestCase):
                 with self.assertRaises(main.QuotaExceeded): main.ai('p', {})
                 self.assertEqual(post.call_count, 1)
         finally: main.RUN['store'] = None; st.close()
+
+    def test_model_failover_respects_request_budget(self):
+        st = store.open_store(Path(self.dir.name))
+        try:
+            with patch.dict(main.RUN, store=st), patch.dict(os.environ, AI_DAILY_REQUEST_LIMIT='1', GEMINI_MODEL='first,second'), \
+                 patch.object(main.requests, 'post', side_effect=main.requests.ReadTimeout()) as post:
+                with self.assertRaises(main.QuotaExceeded): main.ai('p', {})
+                self.assertEqual(post.call_count, 1)
+        finally: st.close()
 
     def test_deadline_stops_container_wait(self):
         main.RUN['deadline'] = time.monotonic() + 1
@@ -432,20 +445,39 @@ class BasicCardTests(unittest.TestCase):
 
     def test_mode_setting(self):
         with patch.dict(os.environ, {'CONTENT_MODE': 'nonsense'}), self.assertRaises(ValueError): main.content_mode()
-        with patch.dict(os.environ, {'CONTENT_MODE': ''}): self.assertEqual(main.content_mode(), 'auto')
+        with patch.dict(os.environ, {'CONTENT_MODE': ''}): self.assertEqual(main.content_mode(), 'ai')
+
+    def test_card_avoids_stale_or_generic_pairings_and_sets_reel_beats(self):
+        stale = [{'kind': 'evidence', 'url': 'https://www.sciencenews.org/old', 'date': 'Mon, 07 Dec 2026 21:33:37 +0000',
+                  'text': 'See the first images from NASA’s Roman space telescope — The telescope captures vast expanses.'},
+                 {'kind': 'evidence', 'url': 'https://www.sciencedaily.com/new', 'date': 'Tue, 15 Dec 2026 06:21:03 EST',
+                  'text': 'NASA’s Roman Telescope reveals the Orion Nebula — First sentence fits cleanly. Second sentence would overflow if clipped carelessly.'}]
+        with self.assertRaisesRegex(ValueError, 'two different sites'):
+            main.basic_package(stale, [])
+        p = main.basic_package(EVIDENCE, [])
+        self.assertGreaterEqual(len(p.get('reel_beats') or []), 3)
+        self.assertFalse(any(s['heading'].startswith('What ') for s in p['slides']))
 
 
 class BasicFallbackTests(unittest.TestCase):
     job = DailyRunTests.job
     TG = ReviewFlowTests.TG
+    store = ReviewFlowTests.store
     def setUp(self):
         ReviewFlowTests.setUp(self)
         self.rss = patch.object(main, 'collect_rss', return_value=EVIDENCE); self.rss.start()
     def tearDown(self):
         self.rss.stop(); ReviewFlowTests.tearDown(self)
 
-    def test_ai_outage_makes_a_flagged_basic_card_for_review(self):
-        with patch.object(main, 'editorial', side_effect=RuntimeError('All AI providers failed: gemini: 503')), patch.object(main, 'ig', FakeIG()):
+    def test_ai_outage_makes_a_flagged_basic_card_only_in_auto_mode(self):
+        with patch.dict(os.environ, {'CONTENT_MODE': ''}), patch.object(main, 'editorial', side_effect=RuntimeError('All AI providers failed: gemini: 503')), patch.object(main, 'ig', FakeIG()):
+            with self.assertRaises(RuntimeError): main.daily()
+        self.assertEqual(self.job()['status'], 'failed'); self.assertEqual(self.sent, [])
+        st = self.store(); st.db.execute("UPDATE jobs SET attempts=0"); st.db.commit(); st.close()
+        with patch.dict(os.environ, {'CONTENT_MODE': 'auto'}), patch.object(main, 'editorial', side_effect=RuntimeError('All AI providers failed: gemini: 503')), patch.object(main, 'ig', FakeIG()):
+            main.daily()
+            self.assertEqual(self.job()['status'], 'failed')
+            self.assertEqual(self.sent, [])
             main.daily()
         j = self.job(); self.assertEqual(j['status'], 'draft'); self.assertTrue(j['package']['basic'])
         self.assertTrue(self.sent[0][4]['basic'])  # sent to Telegram flagged as basic
@@ -469,6 +501,17 @@ class BasicFallbackTests(unittest.TestCase):
 
 
 class MusicTests(unittest.TestCase):
+    def test_retry_retains_voice_without_reusing_broken_music_or_fx(self):
+        p = {'voice':{'engine':'gemini'},'music':{'credit':'old'}}
+        with patch.object(main,'_add_music',side_effect=[RuntimeError('mix failed'),None]) as mix:
+            main.add_music(p,Path('clip.mp4'),Path('.'),True,('broken.mp3',{},{}),'voice.wav')
+        self.assertEqual(mix.call_count,2)
+        self.assertEqual(mix.call_args.args[4:],((None,None,{}),'voice.wav'))
+        self.assertFalse(mix.call_args.kwargs['effects'])
+        self.assertIn('voice',p)
+        self.assertNotIn('music',p)
+        self.assertEqual(p['audio_recovery'],'built-in music')
+
     R = [{'url': 'https://cdn.freesound.org/previews/1/a-hq.mp3', 'title': 'Space ambient music', 'license': 'cc0', 'duration': 120000, 'tags': [{'name': 'instrumental'}]},
          {'url': 'https://cdn.freesound.org/previews/2/b-hq.mp3', 'title': 'Space song with vocals', 'license': 'cc0', 'duration': 120000},
          {'url': 'https://prod-1.storage.jamendo.com/?trackid=1', 'title': 'Space ambient', 'license': 'by', 'duration': 120000},
@@ -485,6 +528,19 @@ class MusicTests(unittest.TestCase):
             self.assertIsNone(music.choose([], 'Cybersecurity', 30, d))
         self.assertIn('dark electronic music', [c[0][0] for c in srch.call_args_list])
         with patch.dict(os.environ, {'MUSIC': ''}): self.assertFalse(music.enabled(False)); self.assertTrue(music.enabled(True))
+
+    def test_download_creates_missing_output_folder(self):
+        class R:
+            status_code = 200; url = 'https://cdn.freesound.org/previews/1/a-hq.mp3'; history = []
+            headers = {'content-type': 'audio/mpeg'}
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def raise_for_status(self): pass
+            def iter_content(self, n): return iter([b'ID3data'])
+        with tempfile.TemporaryDirectory() as d, patch.object(music.requests, 'get', return_value=R()):
+            target = Path(d) / 'nested' / '2026-12-16'
+            out = music.download('https://cdn.freesound.org/previews/1/a-hq.mp3', target)
+            self.assertTrue(out.exists())
 
     @unittest.skipUnless(__import__('shutil').which('ffmpeg'), 'needs FFmpeg')
     def test_track_is_mixed_under_the_reel_with_the_right_length(self):
@@ -657,6 +713,25 @@ class UnconfirmedAndHealthTests(unittest.TestCase):
         self.assertEqual(len(posts), 2); self.assertEqual(len(ig.published), 1)  # channel resent once, Instagram never twice
         j = self.job(); self.assertEqual((j['telegram_post'], j['status']), ('502', 'published'))
 
+    def test_both_destinations_timeout_then_confirm_without_resending(self):
+        with patch.dict(os.environ, TELEGRAM_POST_CHAT_ID='@thebeyondknown'), \
+             patch.object(main.review,'post_to_channel',side_effect=main.review.TelegramUnconfirmed('timeout')) as send, \
+             patch.object(main.review,'find_in_channel',return_value=501) as find, \
+             patch.object(main,'render',side_effect=fake_render):
+            with patch.object(main,'ig',FakeIG(publish_error=True)):
+                main.daily()
+                st = self.store()
+                try: st.review(self.sent[0][0], self.sent[0][1], 'approved')
+                finally: st.close()
+                main.daily()
+            self.assertEqual(self.job()['status'],'publishing')
+            ig = FakeIG(container_state='PUBLISHED')
+            with patch.object(main,'ig',ig): main.daily(); main.daily()
+        send.assert_called_once()
+        find.assert_called_once()
+        self.assertEqual(ig.published,[])
+        self.assertEqual((self.job()['telegram_post'], self.job()['status']),('501','published'))
+
     def test_find_in_channel_forwards_compares_and_deletes(self):
         calls = []
         def call(method, data=None, files=None, timeout=60):
@@ -725,7 +800,7 @@ class CoverPolicyTests(unittest.TestCase):
 
     def test_falls_back_to_stock_photos_and_respects_the_setting(self):
         stock = (self.img, {'credit': 'x'})
-        with patch.object(main.images, 'generate_cf', side_effect=RuntimeError('HTTP 429')), patch.object(main.images, 'choose', side_effect=lambda *a, **k: None if k.get('sources') else stock):
+        with patch.object(main.images, 'generate_cf', side_effect=RuntimeError('HTTP 429')), patch.object(main.images, 'choose', side_effect=lambda *a, **k: stock if k.get('sources') == ('openverse',) else None):
             self.assertIs(main.images.best_cover(['q'], 't', category='AI', prompt='p'), stock)
         with patch.dict(os.environ, {'IMAGE_SOURCE': 'photos'}), patch.object(main.images, 'generate_cf') as gen, patch.object(main.images, 'choose', return_value=stock):
             self.assertIs(main.images.best_cover(['q'], 't', category='AI', prompt='p'), stock); gen.assert_not_called()
@@ -810,9 +885,11 @@ class ImageTests(unittest.TestCase):
 
     def test_pixabay_results_are_parsed_and_credited(self):
         hit = {'largeImageURL': 'https://pixabay.com/get/abc_1280.jpg', 'webformatURL': 'w', 'tags': 'server, data center, network',
-               'user': 'techphoto', 'pageURL': 'https://pixabay.com/photos/server-123/', 'imageWidth': 6000, 'imageHeight': 4000}
-        with patch.dict(os.environ, {'PIXABAY_API_KEY': 'k'}), patch.object(main.images.requests, 'get', side_effect=self.fake_get({'hits': [hit, dict(hit, largeImageURL='http://x/y.jpg')]})):
+               'user': 'techphoto', 'pageURL': 'https://pixabay.com/photos/server-123/', 'imageWidth': 4000, 'imageHeight': 5000}
+        hits = [hit, dict(hit, largeImageURL='http://x/y.jpg'), dict(hit, imageWidth=6000, imageHeight=4000), dict(hit, imageWidth=3000)]
+        with patch.dict(os.environ, {'PIXABAY_API_KEY': 'k'}), patch.object(main.images.requests, 'get', side_effect=self.fake_get({'hits': hits})):
             out = main.images.pixabay_search('server')
+        self.assertEqual([(i['width'], i['height']) for i in out], [(1024, 1280)])
         self.assertEqual(len(out), 1); self.assertEqual(main.images.credit(out[0]), 'techphoto on Pixabay')
         self.assertEqual([t['name'] for t in out[0]['tags']], ['server', 'data center', 'network'])
 
@@ -888,6 +965,49 @@ class ImageTests(unittest.TestCase):
 
 
 class MediaTests(unittest.TestCase):
+    def sample(self, data, suffix='.jpg'):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name)/('sample'+suffix)
+        path.write_bytes(data)
+        self.url = 'https://media.example/sample'+suffix
+        return media.fingerprint(path,self.url)
+
+    def response(self, data, status=200, **headers):
+        r = unittest.mock.MagicMock(status_code=status,headers=headers)
+        r.__enter__.return_value = r
+        r.iter_content.side_effect = lambda chunk_size: iter([data[:chunk_size]])
+        return r
+
+    def test_video_range_matches_render_and_transient_timeout_retries(self):
+        data = b'....ftyp'+b'x'*5000
+        expected = self.sample(data,'.mp4')
+        r = self.response(data,206,**{'Content-Range':f'bytes 0-4095/{len(data)}','Content-Type':'video/mp4'})
+        with patch.object(media.requests,'get',side_effect=[media.requests.Timeout(),r]) as get, patch.object(media.time,'sleep'):
+            media.verify_public(self.url,expected)
+        self.assertEqual(get.call_count,2)
+        self.assertTrue(get.call_args.kwargs['stream'])
+        self.assertEqual(get.call_args.kwargs['headers']['Range'],'bytes=0-4095')
+        r.__exit__.assert_called_once()
+
+    def test_host_ignoring_range_reads_one_sample_and_rejects_changed_files(self):
+        data = b'\xff\xd8\xff'+b'x'*5000
+        expected = self.sample(data)
+        r = self.response(data,**{'Content-Length':str(len(data))})
+        r.iter_content.side_effect = lambda chunk_size: iter([data[:100],data[100:]])
+        with patch.object(media.requests,'get',return_value=r) as get:
+            media.verify_public(self.url,expected)
+            r.iter_content.assert_called_once_with(chunk_size=4096)
+            with self.assertRaisesRegex(ValueError,'order'):
+                media.verify_public(self.url+'2',expected)
+            get.assert_called_once()
+        for response in (self.response(data,**{'Content-Type':'text/html'}),
+                         self.response(data,**{'Content-Length':'100'}),
+                         self.response(data,206,**{'Content-Range':'bytes 0-4095/4400'}),
+                         self.response(data[:3]+b'y'*5000),self.response(data[:20])):
+            with patch.object(media.requests,'get',return_value=response), self.assertRaises(ValueError):
+                media.verify_public(self.url,expected)
+
     def test_cloudinary_signature(self):
         c = media.CloudinaryMedia('cloud', 'key', 'secret')
         signed = c._signed({'timestamp': 1, 'public_id': 'a/b'})
@@ -926,6 +1046,8 @@ class AIProviderTests(unittest.TestCase):
             self.assertIn('/models/gemini-2.5-flash:generateContent', post.call_args[0][0])
         with patch.dict(os.environ, {**self.ENV, 'GEMINI_API_KEY': 'k2', 'GEMINI_MODEL': 'gemini-custom'}):
             self.assertEqual(main.gemini_model('k2'), 'gemini-custom')
+        with patch.dict(os.environ, {**self.ENV, 'GEMINI_API_KEY': 'k2', 'GEMINI_MODEL': 'gemini-a, gemini-b'}):
+            self.assertEqual(main.gemini_models('k2'), ['gemini-a', 'gemini-b'])
 
     def test_gemini_retries_busy_model_then_falls_back_to_next(self):
         models = [{'name': 'models/' + n, 'supportedGenerationMethods': ['generateContent']} for n in ['gemini-3.8-flash', 'gemini-3.5-flash']]
@@ -937,7 +1059,17 @@ class AIProviderTests(unittest.TestCase):
             self.assertEqual(main.ai('p', {}), {'ok': True})
             urls = [c[0][0] for c in post.call_args_list]
             self.assertEqual(sum('gemini-3.8-flash' in u for u in urls), 3)  # 1 try + 2 retries
+            self.assertEqual(main.time.sleep.call_count, 2)
             self.assertIn('gemini-3.5-flash', urls[-1]); self.assertEqual(main.RUN.pop('ai_model'), 'gemini-3.5-flash')
+
+    def test_timeout_moves_directly_to_second_flash(self):
+        good = unittest.mock.Mock(ok=True)
+        good.json.return_value = {'candidates': [{'content': {'parts': [{'text': '{"ok":true}'}]}}]}
+        env = {**self.ENV, 'GEMINI_API_KEY': 'k', 'GEMINI_MODEL': 'first, second', 'GEMINI_TIMEOUT_SECONDS': ''}
+        with patch.dict(os.environ, env), patch.object(main.requests, 'post', side_effect=[main.requests.ReadTimeout(), good]) as post:
+            self.assertEqual(main.ai('p', {}), {'ok': True})
+            self.assertEqual([c.kwargs['timeout'] for c in post.call_args_list], [60, 60])
+            self.assertEqual(main.RUN.pop('ai_model'), 'second')
 
     def test_openai_compatible_request_and_fenced_json(self):
         with patch.dict(os.environ, {**self.ENV, **self.OPENAI}), patch.object(main.requests, 'post') as post:
@@ -967,6 +1099,20 @@ class AIProviderTests(unittest.TestCase):
             self.assertEqual(main.ai('p',{}),{'ok':True}); self.assertEqual(calls,['gemini','openai'])
         with patch.dict(os.environ, {**self.ENV, **self.OPENAI, 'GEMINI_API_KEY':'k'}), patch.object(main,'ai_call',side_effect=main.QuotaExceeded('cap')):
             with self.assertRaises(main.QuotaExceeded): main.ai('p',{})
+
+    def test_shared_release_removed_before_drafting_and_replaced_if_selected(self):
+        a = {'url':'https://a.example/1','date':'2026-12-16T10:00:00Z',
+             'text':'Ancient galaxy cluster found — A telescope revealed the earliest known group of galaxies in the distant universe.'}
+        b = {'url':'https://b.example/2','date':'Wed, 16 Dec 2026 15:30:00 +0530',
+             'text':'Ancient galaxy cluster spotted — Different wording, same embargo.'}
+        c = {'url':'https://c.example/3','text':a['text'].replace('Ancient galaxy cluster found','Deep space').replace('earliest','oldest')}
+        d = {'url':'https://d.example/4','text':'Ancient galaxy cluster mapped — A second team measured distances using spectroscopy.'}
+        self.assertEqual(main.rank_evidence([a,b,c,d]),[a,d])
+        self.assertEqual(main.add_second_site({'evidence_ids':[0,1]},[a,b,d])['evidence_ids'],[0,2])
+        self.assertEqual(main.add_second_site({'evidence_ids':[0]},[a,b])['evidence_ids'],[0])
+        with self.assertRaisesRegex(ValueError,'independent'):
+            main.validate(dict(PACKAGE),[a,b])
+        self.assertEqual(len(main.rank_evidence([dict(a,date='2026-12-16'),dict(b,date='2026-12-16')])),2)
 
     def test_corroborated_evidence_ranked_first(self):
         items=[{'url':'https://a.example/1','text':'Bees learn tiny puzzles — x'},
@@ -1052,6 +1198,23 @@ class ReviewStatusTest(unittest.TestCase):
         for chat, want in (('@thebeyondknown', 'https://t.me/thebeyondknown/12'), ('-1001234567', 'https://t.me/c/1234567/12'), ('', '')):
             with patch.dict(os.environ, {'TELEGRAM_POST_CHAT_ID': chat}): self.assertEqual(main.review.channel_link('12'), want)
 
+    def test_long_preview_is_complete_before_approval(self):
+        shown = 'A'*2100 + '\n\n— Telegram channel post —\n' + 'B'*2500 + 'END'
+        calls = []
+        def send(method, data, *args, **kwargs):
+            calls.append(data)
+            return {'message_id':len(calls)}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(main.review,'call',side_effect=send):
+            video = Path(tmp)/'video.mp4'
+            video.touch()
+            ref = main.review.send_review('2026-12-16','key',[video],shown,{},'reel')
+        self.assertIn(shown,''.join(m['text'] for m in calls[1:-1]))
+        self.assertTrue(all(len(m['text'])<=4096 for m in calls[1:]))
+        self.assertEqual([i for i,m in enumerate(calls) if 'reply_markup' in m],[len(calls)-1])
+        self.assertEqual(ref['media'], list(range(1,len(calls))))
+        for warning in ('Brief points: 0','Voiceover: none','Clips: still'):
+            self.assertIn(warning,calls[1]['text'].splitlines()[0])
+
     def test_send_review_keeps_preview_ids_for_reject(self):
         results = {'sendMediaGroup': [{'message_id': 30}, {'message_id': 31}], 'sendMessage': {'message_id': 32}}
         env = {'TELEGRAM_BOT_TOKEN': '1:' + 'a' * 35, 'TELEGRAM_ADMIN_CHAT_ID': '42'}
@@ -1079,6 +1242,7 @@ class TwoFormatTests(unittest.TestCase):
     def setUp(self):
         ReviewFlowTests.setUp(self)
         self.more = [patch.dict(os.environ, self.ENV), patch.object(main, 'render', side_effect=fake_render),
+                     patch.object(main.quality, 'inspect_reel',return_value={'seconds':12,'peak_db':-2}),
                      patch.object(main, 'pick_music', return_value=(None, None, {})), patch.object(main, 'add_music'),
                      patch.object(main.shutil, 'which', return_value='/usr/bin/ffmpeg'),
                      patch.object(main, 'editorial', side_effect=lambda *a: dict(json.loads(json.dumps(PACKAGE)), question='Would you trust it?'))]
@@ -1094,6 +1258,38 @@ class TwoFormatTests(unittest.TestCase):
     def quota(self, resource='ig_publish'):
         st = self.store(); n = st.quota_used('ig:' + main.now().date().isoformat(), resource); st.close(); return n
     def kinds(self, ig): return [ig.containers[c].get('media_type') for c in ig.published]
+
+    def test_missing_slide_blocks_both_destinations_before_spending_quota(self):
+        ig = FakeIG()
+        with patch.object(main,'ig',ig), patch.dict(os.environ,TELEGRAM_POST_CHAT_ID='@thebeyondknown'), \
+             patch.object(main.review,'post_to_channel') as send:
+            main.daily(); self.approve()
+            job = self.job()
+            urls = job['media_urls']
+            urls['carousel'].pop()
+            st = self.store()
+            try: st.update_job(job['day'],job['run_id'],media_urls=urls)
+            finally: st.close()
+            main.daily()
+        send.assert_not_called()
+        self.assertEqual(ig.published,[])
+        self.assertEqual(self.quota(),0)
+        self.assertIn('expected 3, found 2',self.job()['error'])
+
+    def test_host_failure_defers_only_remaining_format_and_recovers(self):
+        ig = FakeIG()
+        with patch.object(main,'ig',ig):
+            main.daily(); self.approve(); main.daily(); self.age()
+            with patch.object(media,'verify_public',side_effect=[None,RuntimeError('unavailable')]) as verify:
+                main.daily()
+            self.assertEqual(self.job()['status'],'approved')
+            self.assertIn('carousel file 2/3',self.job()['error'])
+            self.assertEqual(verify.call_args_list[0].args[0],self.job()['media_urls']['carousel'][0])
+            self.assertEqual(self.quota(),1)
+            main.daily()
+        self.assertEqual(self.kinds(ig),['REELS','CAROUSEL'])
+        self.assertEqual(self.quota(),2)
+        self.assertEqual(self.job()['error'],'')
 
     def test_one_approval_posts_the_reel_first_and_the_carousel_two_hours_later(self):
         ig = FakeIG()
@@ -1171,6 +1367,61 @@ class TwoFormatTests(unittest.TestCase):
         self.assertEqual(len(ig.published), 2); self.assertEqual(self.job()['status'], 'published')
         self.assertEqual(self.quota(), 2)  # each post charged its slot exactly once
 
+    def interrupted_reel(self, **fields):
+        with patch.object(main, 'ig', FakeIG(publish_error=True)):
+            main.daily(); self.approve(); main.daily()
+        job = self.job()
+        self.assertEqual(job['status'], 'publishing')
+        if fields:
+            st = self.store()
+            try: st.update_job(job['day'], job['run_id'], **fields)
+            finally: st.close()
+        return job['container']
+
+    def test_recovery_waits_for_daytime_and_auto_publish_and_keeps_files(self):
+        cid = self.interrupted_reel()
+        ig = FakeIG()
+        with patch.object(main, 'ig', ig), patch.dict(os.environ, MEDIA_RETENTION_HOURS='0'):
+            with patch.object(main,'quiet_hours',return_value=True): main.daily()
+            with patch.dict(os.environ,AUTO_PUBLISH='false'): main.daily()
+            self.assertEqual(self.job()['status'],'publishing')
+            self.assertEqual(self.host.deleted,[])
+            self.assertEqual(ig.published,[])
+            main.daily()
+        self.assertEqual(ig.published,[cid])
+        self.assertEqual(self.quota(),1)
+        self.assertEqual(self.job()['status'],'approved')
+
+    def test_recovery_never_publishes_after_the_window(self):
+        self.interrupted_reel(review_deadline='2000-01-01T00:00:00Z')
+        ig = FakeIG()
+        with patch.object(main,'ig',ig): main.daily(); main.daily()
+        self.assertEqual(ig.published,[])
+        self.assertEqual(self.job()['status'],'expired')
+        self.assertEqual(main.editorial.call_count,1)
+
+    def test_legacy_auto_publish_recovery_has_a_time_limit(self):
+        self.assertTrue(main.recovery_expired({'updated_at':'2000-01-01T00:00:00Z'}))
+        self.assertTrue(main.recovery_expired({}))
+        self.assertFalse(main.recovery_expired({'updated_at':store.utcnow().isoformat()}))
+
+    def test_published_before_timeout_recorded_even_when_window_closed(self):
+        self.interrupted_reel(review_deadline='2000-01-01T00:00:00Z')
+        ig = FakeIG(container_state='PUBLISHED')
+        with patch.object(main,'ig',ig), patch.dict(os.environ,AUTO_PUBLISH='false'): main.daily()
+        self.assertEqual(self.job()['status'],'published')
+        self.assertEqual(list(self.job()['package']['posts']),['reel'])
+        self.assertEqual(ig.published,[])
+
+    def test_telegram_delivery_prevents_redraft_after_dead_reel(self):
+        self.interrupted_reel(telegram_post='1234')
+        ig = FakeIG(container_state='ERROR')
+        with patch.object(main,'ig',ig): main.daily(); main.daily()
+        self.assertEqual(self.job()['status'],'published')
+        self.assertEqual(self.job()['telegram_post'],'1234')
+        self.assertEqual(main.editorial.call_count,1)
+        self.assertEqual(ig.published,[])
+
     def test_interrupted_carousel_that_went_out_is_recorded_not_reposted(self):
         ig = FakeIG()
         with patch.object(main, 'ig', ig): main.daily(); self.approve(); main.daily()
@@ -1226,6 +1477,26 @@ class TwoFormatTests(unittest.TestCase):
             return fake_render(p, folder, fmt, photo)
         with patch.object(main, 'render', side_effect=flaky), patch.object(main, 'ig', FakeIG()): main.daily()
         self.assertEqual(self.job()['format'], 'carousel'); self.assertEqual(self.sent[-1][5], 'carousel')
+
+    def test_failed_export_keeps_only_carousel_and_removes_audio_credits(self):
+        def mix(p,*args):
+            p.update(voice={'engine':'test'},music={'credit':'unused'},has_audio=True,clips=[{}])
+        with patch.object(main,'ig',FakeIG()), patch.object(main,'add_music',side_effect=mix), \
+             patch.object(main.quality,'inspect_reel',side_effect=ValueError('silent track')):
+            main.daily()
+        job=self.job()
+        self.assertEqual(job['format'],'carousel')
+        self.assertEqual(job['package']['reel_failure'],'silent track')
+        for key in ('voice','music','has_audio','clips'):
+            self.assertNotIn(key,job['package'])
+        self.assertTrue(all(u.endswith('.jpg') for u in job['media_urls']))
+
+    def test_bad_reel_only_export_never_reaches_review_or_upload(self):
+        with patch.dict(os.environ,CONTENT_FORMAT='reel'), patch.object(main,'ig',FakeIG()), \
+             patch.object(main.quality,'inspect_reel',side_effect=ValueError('silent track')):
+            with self.assertRaisesRegex(ValueError,'silent track'): main.daily()
+        self.assertFalse(self.sent)
+        self.assertFalse(self.host.uploaded)
 
     def test_single_format_overrides_still_work(self):
         for fmt in ('reel', 'carousel'):
@@ -1303,6 +1574,11 @@ class TwoFormatTests(unittest.TestCase):
             def post_performance(self, day): return rows
         self.assertIsNone(main.performance(St()))  # 4 posts but only 2 stories: not enough to call a trend
         rows += [{'day': '2026-12-03', 'topic': 'T3', 'category': 'AI', 'metrics': {'reach': 900, 'format': 'reel'}}]
+        self.assertIsNone(main.performance(St()))  # reach alone cannot score a story
+        for row in rows: row['metrics'].update(likes=1, comments=0, saved=1, shares=2, reposts=0)
+        third = rows.pop()
+        self.assertIsNone(main.performance(St()))  # four scoreable posts, still only two stories
+        rows.append(third)
         perf = main.performance(St()); self.assertEqual({n['category']: n['posts'] for n in perf['niches']}, {'Space': 2, 'Ai': 1})
         self.assertEqual(len({t['topic'] for t in perf['top_posts']}), 3)
 
@@ -1443,8 +1719,8 @@ class MediaKitTests(unittest.TestCase):
         for n, (reel, car) in enumerate([(4000, 900), (2000, 700)], 1):
             self.st.claim(day(n), 'r', 60, 2)
             self.st.update_job(day(n), 'r', status='published', topic=f'Story {n}', format='both', package={'category': 'Space'})
-            self.st.upsert_analytics(f'1{n}', day(n), {'reach': reel, 'views': reel * 3, 'saved': 40, 'shares': 80, 'reposts': 0, 'format': 'reel'})
-            self.st.upsert_analytics(f'2{n}', day(n), {'reach': car, 'views': car * 2, 'saved': 30, 'shares': 10, 'reposts': 0, 'format': 'carousel'})
+            self.st.upsert_analytics(f'1{n}', day(n), {'likes': 0, 'comments': 0, 'reach': reel, 'views': reel * 3, 'saved': 40, 'shares': 80, 'reposts': 0, 'format': 'reel'})
+            self.st.upsert_analytics(f'2{n}', day(n), {'likes': 0, 'comments': 0, 'reach': car, 'views': car * 2, 'saved': 30, 'shares': 10, 'reposts': 0, 'format': 'carousel'})
     def tearDown(self): self.note.stop(); self.env.stop(); self.st.close(); self.dir.cleanup()
     def ig(self, deny=()):
         calls = []
@@ -1466,10 +1742,10 @@ class MediaKitTests(unittest.TestCase):
         self.assertEqual(kit['profile'], {'username': 'the.beyond.known', 'followers_count': 1500, 'media_count': 40})
         self.assertEqual(kit['totals'], {'reach': 45000, 'views': 120000})
         self.assertEqual(kit['posts']['by_format'], {
-            'carousel': {'posts': 2, 'avg_reach': 800, 'avg_views': 1600, 'avg_reposts': 0.0, 'avg_follows': None,
+            'carousel': {'posts': 2, 'posts_with_reach': 2, 'posts_missing_core_metrics': 0, 'avg_reach': 800, 'avg_views': 1600, 'avg_reposts': 0.0, 'avg_follows': None,
                          'avg_profile_visits': None, 'avg_profile_activity_api_value': None, 'follows_per_reach_pct': None,
                          'profile_visits_per_reach_pct': None, 'follows_per_profile_visit_pct': None},
-            'reel': {'posts': 2, 'avg_reach': 3000, 'avg_views': 9000, 'avg_reposts': 0.0,
+            'reel': {'posts': 2, 'posts_with_reach': 2, 'posts_missing_core_metrics': 0, 'avg_reach': 3000, 'avg_views': 9000, 'avg_reposts': 0.0,
                      'avg_watch_time_api_value': None, 'avg_first_3s_skip_rate_pct': None}})
         self.assertEqual(kit['posts']['saves_shares_rate_pct'], round(100 * 320 / 7600, 2))
         self.assertEqual([(t['topic'], t['format'], t['url']) for t in kit['posts']['top_posts']][0], ('Story 2', 'reel', 'https://www.instagram.com/p/12/'))
@@ -1524,7 +1800,7 @@ class MediaKitTests(unittest.TestCase):
         listed = (Path(main.__file__).parent / '.github/workflows/daily.yml').read_text(encoding='utf-8'); example = (Path(main.__file__).parent / '.env.example').read_text(encoding='utf-8').replace('\r', '')
         for var in ('POST_GAP_MINUTES', 'IG_STORIES', 'IG_DAILY_STORY_LIMIT', 'IG_SEED_COMMENT', 'IG_TRIAL_REELS', 'FUNNEL', 'NEWSLETTER_URL', 'SPONSOR_NAME', 'SPONSOR_URL', 'SPONSOR_LINE', 'SPONSOR_PAID_LABEL', 'MEDIA_KIT_DAYS'):
             self.assertIn(f'{var}: ${{{{ vars.{var} }}}}', listed, var); self.assertIn(f'\n{var}=', example, var)
-        self.assertIn('media-kit) python main.py media-kit ;;', listed); self.assertIn('draft-test, media-kit]', listed); self.assertIn('options: [auto, both, carousel, reel]', listed)
+        self.assertIn('media-kit) python main.py media-kit ;;', listed); self.assertIn('draft-test, media-kit, story-backfill]', listed); self.assertIn('options: [auto, both, carousel, reel]', listed)
         self.assertIn('\nCONTENT_FORMAT=both', example); self.assertIn('\nIG_DAILY_PUBLISH_LIMIT=2', example)
 
 

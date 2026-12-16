@@ -181,6 +181,14 @@ class SQLiteStore:
                               (run_id, time.time() + lease_seconds, utcnow().isoformat(), day, time.time(), utcnow().isoformat()))
         return cur.rowcount == 1
 
+    def quality_jobs(self, day):
+        rows = self.db.execute("SELECT day,status,format,media,attempts,package FROM jobs WHERE day>=? ORDER BY day", (day,))
+        return [self._job(r) for r in rows]
+
+    def analytics_since(self, day):
+        rows = self.db.execute("SELECT media_id,metrics FROM analytics WHERE day>=?", (day,))
+        return {str(r['media_id']): json.loads(r['metrics'] or '{}') for r in rows}
+
     def published_since(self, day):
         """Jobs with something live on Instagram since `day`: published ones, and approved ones still waiting
         to post their second format. The package carries each post's media id (package['posts'])."""
@@ -336,6 +344,13 @@ class SupabaseStore:
 
     def begin_publish(self, day, run_id, lease_seconds):
         return self.rpc('bk_begin_publish', p_day=day, p_run_id=run_id, p_lease_seconds=lease_seconds) is True
+
+    def quality_jobs(self, day):
+        return self._req('GET', '/bk_jobs', {'select': 'day,status,format,media,attempts,package', 'day': 'gte.' + day, 'order': 'day.asc'})
+
+    def analytics_since(self, day):
+        rows = self._req('GET', '/bk_analytics', {'select': 'media_id,metrics', 'day': 'gte.' + day})
+        return {str(r['media_id']): r.get('metrics') or {} for r in rows}
 
     def published_since(self, day):
         rows = self._req('GET', '/bk_jobs', {'select': 'day,media,format,posts:package->posts', 'status': 'in.(published,approved)', 'day': 'gte.' + day, 'order': 'day.asc'})

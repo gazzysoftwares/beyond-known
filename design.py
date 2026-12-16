@@ -1,26 +1,16 @@
-"""Beyond Known visual system: carousel slides, a share/save end slide and the kinetic reel.
+"""Beyond Known carousel and vertical Reel production.
 
-Designed like an editorial studio's explainer, for how Instagram is actually consumed:
-- The cover is a thumbnail first. One huge condensed-caps hook, key words on a lime marker, over a
-  graded photo; nothing else competes.
-- Inner slides are designed pages, not text on a blur: the story's photo returns as a different crop
-  on every slide (a colour panel, a full-bleed duotone), a heading with a number becomes a giant stat
-  lock-up, and every page shares one grid: label row, heading, rule, body, progress footer.
-- The last carousel slide asks for the two actions that spread a post: send and save.
-- Reels: the hook is readable on frame 1 (no title card, no fade from black). Every cut and every
-  text hit is placed on the soundtrack's beat grid (see music.analyse); text slams in within a few
-  frames, the background whips to a new crop on each cut and pulses with the beat. 10-16 seconds.
-- Narrated reels (voice.py supplies the voice and the time of every word): the narrator says the hook
-  on frame 1 while it stands whole on screen, then concise editorial beats land as complete phrases
-  at the narration's sentence turns. They add a visual takeaway instead of transcribing every spoken
-  word; the picture still cuts on the music's beat, over 2-4 stock clips when footage was found.
-  15-25 seconds.
-Every text element stays inside Instagram's safe zones (the interface covers the reel's top,
-bottom and right edge). Fonts are bundled (fonts/, SIL Open Font License) so the cloud runner
-renders exactly what was designed; system fonts are only a fallback.
+A shared type system pairs an ivory headline with lime emphasis and an eclipse wordmark.
+Slides use full-bleed photography, inset details, a paper layout and large statistics.
+The final page returns to the story's question. When photography is unavailable,
+a projected space curve supplies the visual motif for both formats.
+
+The Reel opens with the entire hook. Later phrases land on music subdivisions or
+narration turns. Aligned speech can light matching emphasis on the spoken word.
+Decorative art may fill the canvas, while text stays clear of player controls.
 """
 from __future__ import annotations
-import functools, logging, math, os, re, shutil, subprocess
+import functools, logging, math, os, random, re, shutil, subprocess
 from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
@@ -45,7 +35,7 @@ def _env(name, default=''): return (os.getenv(name) or default).strip()
 def handle(): return _env('INSTAGRAM_HANDLE', '@the.beyond.known')
 
 
-WATERMARK_ALPHA = 90  # out of 255: the handle reads on a screenshot but never competes with the story
+WATERMARK_ALPHA = 172
 
 
 def watermark(im, xy, size, anchor):
@@ -94,17 +84,44 @@ def _pad(f): return max(4, round(f.size * 0.10))
 def _wlen(d, w, f, boxed): return d.textlength(w, font=f) + (2 * _pad(f) if boxed else 0)
 
 
+def _line_pads(line, box):
+    """Per-word (left_pad, right_pad) flags: adjacent boxed words share one marker, so only run edges get padding."""
+    if not box: return [(False, False)] * len(line)
+    return [(hl and (i == 0 or not line[i - 1][1]), hl and (i + 1 == len(line) or not line[i + 1][1]))
+            for i, (_, hl) in enumerate(line)]
+
+
 def _lines(d, toks, f, width, box=False, split=False):
-    space = d.textlength(' ', font=f); lines = [[]]; cur = 0.0
+    space = d.textlength(' ', font=f); pad = _pad(f); lines = [[]]; cur = 0.0
     for w, hl in toks:
         wl = _wlen(d, w, f, box and hl)
         if wl > width:
             if not split: raise ValueError('word too wide')
             while len(w) > 1 and _wlen(d, w + '…', f, box and hl) > width: w = w[:-1]  # last resort: cut an endless word
             w += '…'; wl = _wlen(d, w, f, box and hl)
-        if lines[-1] and cur + space + wl > width: lines.append([]); cur = 0.0
-        cur += (space if lines[-1] else 0) + wl; lines[-1].append((w, hl))
+        merged = bool(lines[-1]) and box and hl and lines[-1][-1][1]
+        delta = (wl - 2 * pad if merged else wl)
+        if lines[-1] and cur + space + delta > width: lines.append([]); cur = 0.0; delta = wl
+        cur += (space if lines[-1] else 0) + delta; lines[-1].append((w, hl))
     return [l for l in lines if l]
+
+
+def _balance(lines, draw, f, width):
+    """Move a trailing word down to avoid splitting emphasis or stranding a short final line."""
+    def length(line):
+        return sum(draw.textlength(w,font=f) for w,_ in line) + (len(line)-1)*space
+    space = draw.textlength(' ',font=f)
+    for i in range(len(lines)-1,0,-1):
+        before, after = lines[i-1], lines[i]
+        while len(before)>1:
+            joined = [before[-1]]+after
+            if length(joined)>width: break
+            if before[-2][1] and before[-1][1]: break
+            split = before[-1][1] and after[0][1]
+            orphan = len(after)==1 and length(after)<0.6*length(before[:-1])
+            weak = before[-1][0] in ('A','THE','IN','OF','TO','AN','AND','FOR')
+            if not (split or orphan or weak): break
+            after.insert(0,before.pop())
 
 
 def rich(im, text, x, y, width, max_h, face, max_size, min_size, color=IVORY, hl=LIME, style='color',
@@ -132,6 +149,7 @@ def rich(im, text, x, y, width, max_h, face, max_size, min_size, color=IVORY, hl
         except ValueError: continue
         lh, total, oy = measure(f, len(lines))
         if total > max_h: continue
+        if draw and upper and not box and len(lines)>1: _balance(lines,d,f,width)
         if draw: _paint(im, lines, f, x, y + oy, width, lh, color, hl, style, align, shadow, words)
         return y + total, size
     f = font(min_size, face)
@@ -150,13 +168,13 @@ def _paint(im, lines, f, x, y, width, lh, color, hl, style, align, shadow, words
     first, last = (0, words) if isinstance(words, int) else words if words else (0, 10 ** 6)
     placed = []; n = 0
     for i, line in enumerate(lines):
-        lw = sum(_wlen(d, w, f, box and m) for w, m in line) + space * (len(line) - 1)
+        pads = _line_pads(line, box)
+        lw = sum(d.textlength(w, font=f) + pad * (lp + rp) for (w, _), (lp, rp) in zip(line, pads)) + space * (len(line) - 1)
         cx = x + (width - lw) / 2 if align == 'center' else x
         ty = y + i * lh
-        for w, mark in line:
-            boxed = box and mark
-            if first <= n < last: placed.append((cx + (pad if boxed else 0), ty, w, mark))
-            cx += _wlen(d, w, f, boxed) + space; n += 1
+        for (w, mark), (lp, rp) in zip(line, pads):
+            if first <= n < last: placed.append((cx + (pad if lp else 0), ty, w, mark))
+            cx += (pad if lp else 0) + d.textlength(w, font=f) + (pad if rp else 0) + space; n += 1
     rgba = im.mode == 'RGBA'
     if shadow and placed:  # soft drop shadow keeps text crisp over busy photos
         mask = Image.new('L', im.size, 0); md = ImageDraw.Draw(mask)
@@ -248,36 +266,95 @@ def hero(photo, w, h, text_top=0.6, focus=(0.5, 0.4), zoom=1.0):
     return _dark(_dark(grade(_fit(photo, w, h, focus, zoom)), _shade(w, h, stops)), _vignette(w, h, 110))
 
 
-def art(w, h, seed=0):
-    """Original abstract orbital artwork for posts without a photo (decorative, not evidence)."""
-    im = Image.new('RGB', (w, h), BG); d = ImageDraw.Draw(im); u = w / 1080
-    cx, cy = int(w * 0.70), int(h * 0.30)
-    for k, r in enumerate(range(70, 760, 58)):
-        r = int(r * u); d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=(64, 78, 52) if k % 3 == 0 else (46, 56, 44), width=max(2, int(2 * u)))
-    r = int(390 * u)
-    d.arc((cx - r, cy - r, cx + r, cy + r), start=200 + seed * 23, end=320 + seed * 23, fill=LIME, width=max(4, int(6 * u)))
-    r = int(506 * u)
-    d.arc((cx - r, cy - r, cx + r, cy + r), start=20 + seed * 31, end=64 + seed * 31, fill=(150, 176, 60), width=max(3, int(4 * u)))
-    a = math.radians(320 + seed * 23); r = int(390 * u); dot = int(14 * u)
-    px, py = cx + r * math.cos(a), cy + r * math.sin(a)
-    d.ellipse((px - dot, py - dot, px + dot, py + dot), fill=LIME)
+def art_seed(p):
+    """A repeatable shape and colourway per story, including retries on another machine."""
+    return sum((i + 1) * ord(c) for i, c in enumerate(str(p.get('topic', '')))) % 997
+
+
+@functools.lru_cache(maxsize=8)
+def _field(w, h, palette):
+    """A softly lit studio backdrop with fine suspended specks."""
+    glow = ImageOps.invert(Image.radial_gradient('L')).resize((w, w), Image.BICUBIC)
+    im = Image.new('RGB', (w, h), BG)
+    tint = [(17, 69, 77), (40, 40, 91), (37, 67, 43)][palette]
+    im.paste(ImageOps.colorize(glow, BG, tint), (0, 0))
+    d = ImageDraw.Draw(im)
+    rng = random.Random(87)
+    for _ in range(w // 2):
+        x, y = rng.randrange(w), rng.randrange(h)
+        v = rng.randint(35, 150)
+        d.point((x, y), fill=(v, v, v))
     return im
 
 
-def source(photo):
-    """What the pages are cut from: the story's photo, else the house artwork (so every layout still has an image)."""
-    return photo if photo is not None else art(1620, 2025)
+@functools.lru_cache(maxsize=12)
+def _spine(kind, count):
+    """Closed space curves. Each sample includes a tangent for the tube cross section."""
+    def point(t):
+        c, s = math.cos, math.sin
+        if kind == 0:
+            return ((s(t) + 2*s(2*t))/3, (c(t) - 2*c(2*t))/3, -0.52*s(3*t))
+        if kind == 1:
+            return (0.97*c(t), 0.56*s(2*t), 0.58*s(t))
+        r = 0.76 + 0.18*c(5*t)
+        return (r*c(t), r*s(t), 0.42*s(5*t))
+    curve = []
+    for i in range(count):
+        t = math.tau*i/count
+        a, b = point(t-0.001), point(t+0.001)
+        length = math.dist(a, b)
+        curve.append((point(t), tuple((v-u)/length for u, v in zip(a,b)), t))
+    return curve
+
+
+def art(w, h, seed=0, phase=0.0, centre=0.33, scale=1.0):
+    """Projected ribbed sculpture. Depth sorting keeps the crossings legible in motion."""
+    kind = seed % 3
+    im = _field(w,h,kind).copy()
+    cx, cy = w*0.53, h*centre
+    angle = (seed % 23 - 11)*0.04 + 0.26*math.sin(phase)
+    tilt = 0.45*math.sin(phase*2 + seed*0.1)
+    ca, sa, ct, st = math.cos(angle), math.sin(angle), math.cos(tilt), math.sin(tilt)
+    def rotate(v):
+        x,y,z = v
+        a = y*ct-z*st
+        return (ca*x-sa*a, sa*x+ca*a, y*st+z*ct)
+    rings = []
+    count = 360 if w >= 1000 else 216
+    radius = w*0.385*scale
+    for point, tangent, t in _spine(kind,count):
+        x,y,z = rotate(point)
+        dx,dy,dz = rotate(tangent)
+        r = (0.137 + 0.024*math.cos(t*6-phase*3))*radius
+        along = math.hypot(dx,dy) or 1
+        u,v = dx/along,dy/along
+        # Project the circle normal to the 3D tangent into an ellipse in screen space.
+        ring = [(cx+x*radius+r*(v*a+u*dz*b),cy+y*radius+r*(-u*a+v*dz*b)) for a,b in _CIRCLE]
+        rings.append((z,t,ring))
+    d = ImageDraw.Draw(im)
+    cool = [(68,221,245),(161,144,255),(85,244,176)][kind]
+    for z,t,ring in sorted(rings,key=lambda item:item[0]):
+        mix = 0.5 + 0.5*math.cos(t*3-phase*2)
+        light = 0.74 + 0.42*z
+        color = tuple(min(255,round((a+(b-a)*mix)*light)) for a,b in zip(cool,LIME))
+        d.polygon(ring,fill=tuple(v//7 for v in color))
+        d.line(ring+[ring[0]],fill=color,width=max(1,round(w/600)))
+        d.line(ring[3:9],fill=tuple(min(255, v+48) for v in color),width=max(2,round(w/370)))
+    # Blur only a small copy for bloom. Preserve the sharp ribs above it.
+    small = im.resize((w//8,h//8),Image.BILINEAR).filter(ImageFilter.GaussianBlur(3))
+    return ImageChops.add(im,small.resize(im.size,Image.BILINEAR),1.05,-4)
+
+
+_CIRCLE = [(math.cos(i*math.tau/32),math.sin(i*math.tau/32)) for i in range(32)]
+
+
+def source(photo, p=None):
+    return photo if photo is not None else art(W, H_POST, art_seed(p or {}))
 
 
 # ---------------------------------------------------------------- shared page furniture
 
-def chip(im, text, x, y, size=24):
-    """Category label: dark text on a lime tab."""
-    d = ImageDraw.Draw(im); f = font(size, 'mono'); t = text.upper()
-    tw = d.textlength(t, font=f); px, py = round(size * 0.62), round(size * 0.42)
-    d.rectangle((x, y, x + tw + 2 * px, y + size + 2 * py), fill=LIME + ((255,) if im.mode == 'RGBA' else ()))
-    d.text((x + px, y + py - round(size * 0.1)), t, font=f, fill=BG)
-    return x + tw + 2 * px
+# A wider segment marks the current page even without colour.
 
 
 def dots(im, n, i, x, y):
@@ -373,11 +450,12 @@ def _footer(im, n, i):
     watermark(im, (W - M, H_POST - FOOT), 26, 'rm')
 
 
-def _numeral(im, text, right, bottom, size=330):
-    """Huge outlined page number: an editorial device that gives the page depth without adding words."""
-    layer = Image.new('RGBA', im.size, (0, 0, 0, 0)); d = ImageDraw.Draw(layer)
-    d.text((right, bottom), text, font=font(size, 'display'), anchor='rs', fill=(0, 0, 0, 0), stroke_width=3, stroke_fill=LIME + (150,))
-    im.paste(layer, (0, 0), layer)
+def signature(im, x, y, size=26):
+    """Small eclipse mark and wordmark, on the same baseline as the section label."""
+    d = ImageDraw.Draw(im)
+    d.ellipse((x,y-size//2,x+size,y+size//2),fill=LIME)
+    d.ellipse((x+size*0.42,y-size*0.34,x+size*0.99,y+size*0.23),fill=BG)
+    d.text((x+size+14,y),'BEYOND KNOWN',font=font(size,'heavy'),fill=IVORY,anchor='lm')
 
 
 HEAD = dict(face='display', min_size=60, leading=1.24, upper=True)
@@ -407,12 +485,18 @@ def cover_slide(p, n, photo, path):
     s0 = (p.get('slides') or [{}])[0]
     hook = hook_text(p); body = plain(s0.get('body', ''))
     # Bottom-anchored block: measure, then place it so it ends just above the footer.
-    box = dict(face='display', max_size=200, min_size=84, style='box', leading=1.36, upper=True)
-    hook_h = rich(im, hook, M, 0, w - 2 * M, 760, draw=False, **box)[0]
-    body_h = rich(im, body, M + 28, 0, w - 2 * M - 40, 190, 'body', 38, 28, leading=1.34, draw=False)[0] if body else 0
-    top = h - 170 - body_h - (38 if body else 0) - hook_h
-    im = grain(hero(source(photo), w, h, top / h), 7)
-    chip_end = chip(im, p.get('category', 'Science'), M, 66)
+    box = dict(face='display', max_size=174, min_size=66, leading=1.19, upper=True)
+    hook_h = rich(im, hook, M, 0, w - 2 * M, 614, draw=False, **box)[0]
+    body_h = rich(im, body, M + 28, 0, w - 2 * M - 40, 190, 'body', 40, 28, leading=1.34, draw=False)[0] if body else 0
+    top = h - 169 - body_h - (42 if body else 0) - hook_h
+    if photo is None:
+        pic = art(w,h,art_seed(p),centre=(top+210)/(2*h),scale=min(1.01,(top-34)/840))
+        im = grain(_dark(pic,_shade(w,h,((0,115),(0.12,0),((top-110)/h,0),(top/h,155),(0.90,245),(1,250)))),5)
+    else:
+        im = grain(hero(photo, w, h, top / h), 5)
+    signature(im,M,86,30)
+    f, label = fit_line(ImageDraw.Draw(im), str(p.get('category','Science')).upper(), w-2*M-312,'mono',27,18)
+    ImageDraw.Draw(im).text((w-M,86),label,font=f,fill=LIME,anchor='rm')
     y, _ = rich(im, hook, M, top, w - 2 * M, 760, shadow=True, **box)
     d = ImageDraw.Draw(im)
     if body:
@@ -420,42 +504,59 @@ def cover_slide(p, n, photo, path):
         rich(im, body, M + 28, y + 36, w - 2 * M - 40, 190, 'body', 38, 28, color=SOFT, leading=1.34, shadow=True)
         d = ImageDraw.Draw(im)
     cr = credit_line(p)
-    if cr:  # as large as the space beside the chip allows; long credits shrink, then end in "…"
-        f, cr = fit_line(d, cr, w - M - chip_end - 40, 'mono', 22, 16)
-        d.text((w - M, 78), cr, font=f, fill=MUTED, anchor='ra')
-    watermark(im, (M, h - FOOT), 26, 'lm')
-    f = font(26, 'mono'); t = 'SWIPE →'; tw = d.textlength(t, font=f)
-    d.rectangle((w - M - tw - 48, h - FOOT - 30, w - M, h - FOOT + 30), fill=LIME)
-    d.text((w - M - 24 - tw, h - FOOT), t, font=f, fill=BG, anchor='lm')
+    if cr:
+        f, cr = fit_line(d, cr, w - 2*M - 264, 'mono', 22, 16)
+        d.text((M, h - FOOT), cr, font=f, fill=SOFT, anchor='lm')
+    else: watermark(im, (M, h - FOOT), 26, 'lm')
+    d.text((w-M-100, h-FOOT),f'01 / {n:02d}',font=font(26,'mono'),fill=IVORY,anchor='rm')
+    x, y = w-M, h-FOOT
+    d.line((x-72,y,x,y),fill=LIME,width=5)
+    d.line([(x-18,y-18),(x,y),(x-18,y+18)],fill=LIME,width=5)
     im.save(path, quality=94, subsampling=0)
 
 
 def panel_slide(p, s, i, n, photo, path):
-    """Photo panel across the top (this slide's own crop, in colour), the copy on obsidian below.
-    The panel takes all the height the copy does not need."""
-    w, h = W, H_POST; floor = h - FOOT - 64
-    head, body = s.get('heading', ''), plain(s.get('body', ''))
-    im = Image.new('RGB', (w, h), BG)
-    y0, y1 = _copy(im, head, body, 480, floor, draw=False, anchor='top')
-    ph = max(420, min(760, floor - (y1 - y0) - 76))
-    pic = _dark(grade(_fit(source(photo), w, ph, FOCUS[i % len(FOCUS)], 1.2)), _shade(w, ph, ((0, 215), (0.12, 150), (0.3, 30), (0.66, 40), (1, 255))))
-    im.paste(pic, (0, 0)); im = grain(im, 7)
-    _numeral(im, f'{i + 1:02d}', w - M + 6, ph + 20)
-    _label(im, p, i, n)
-    _copy(im, head, body, ph + 76, floor)
-    _footer(im, n, i)
-    im.save(path, quality=94, subsampling=0)
+    """A framed detail opposite a quieter type block. The second panel reverses the contrast."""
+    paper = i == 3
+    ink,ground = (BG,IVORY) if paper else (IVORY,BG)
+    im = Image.new('RGB',(W,H_POST),ground)
+    head,body = s.get('heading',''),plain(s.get('body',''))
+    bottom = H_POST - FOOT - 64
+    _, end = _copy(im,head,body,480,bottom,draw=False,anchor='top')
+    height = max(302,min(582,bottom-(end-480)-230))
+    width = W-2*M
+    if photo is None:
+        pic = art(width,height,art_seed(p),phase=i*1.5,centre=0.48,scale=1.6 if paper else 1.25)
+    else:
+        pic = _fit(photo,width,height,FOCUS[i%len(FOCUS)],1.32 if paper else 1.08)
+        pic = duotone(pic,depth=0.23) if paper else grade(pic)
+    im.paste(pic,(M,154))
+    im = grain(im,4)
+    if paper:
+        d = ImageDraw.Draw(im)
+        d.text((M,84),f'{i+1:02d} / {n:02d}',font=font(26,'mono'),fill=ink,anchor='lm')
+        d.text((W-M,84),str(p.get('category','')).upper(),font=font(26,'mono'),fill=ink,anchor='rm')
+        d.rectangle((M,154,M+132,165),fill=LIME)
+        y,_ = rich(im,head,M,height+216,width,bottom-height-495,'display',119,52,
+                   color=BG,hl=(42,92,80),leading=1.18,upper=True)
+        rich(im,body,M,y+44,width,bottom-y-44,'body',46,30,color=(32,38,44),leading=1.34)
+        d.text((M,H_POST-FOOT),handle(),font=font(26,'mono'),fill=ink,anchor='lm')
+        d.line((W-M-130,H_POST-FOOT,W-M,H_POST-FOOT),fill=ink,width=5)
+    else:
+        _label(im,p,i,n)
+        _copy(im,head,body,height+214,bottom)
+        _footer(im,n,i)
+    im.save(path,quality=94,subsampling=0)
 
 
 def bleed_slide(p, s, i, n, photo, path):
     """Full-bleed duotone crop of the photo with the copy set low on it: the carousel's change of pace."""
     w, h = W, H_POST
-    pic = duotone(_fit(source(photo), w, h, FOCUS[i % len(FOCUS)], 1.5))
-    im = _dark(pic, _shade(w, h, ((0, 215), (0.07, 160), (0.18, 60), (0.36, 80), (0.6, 215), (1, 246))))
-    im = grain(_dark(im, _vignette(w, h, 120)), 8)
-    _label(im, p, i, n)
-    y0, _ = _copy(im, s.get('heading', ''), plain(s.get('body', '')), 470, h - FOOT - 64, shadow=True, anchor='bottom')
-    _numeral(im, f'{i + 1:02d}', w - M + 6, min(480, y0 - 40))
+    head,body = s.get('heading',''),plain(s.get('body',''))
+    pic = duotone(_fit(photo,w,h,FOCUS[i%len(FOCUS)],1.25)) if photo is not None else art(w,h,art_seed(p),phase=i,scale=1.15)
+    im = grain(_dark(pic, _shade(w,h,((0,215),(0.12,60),(0.29,0),(0.52,185),(0.75,236),(1,248)))),5)
+    _label(im,p,i,n)
+    _copy(im,head,body,470,h-FOOT-64,shadow=True,anchor='bottom')
     _footer(im, n, i)
     im.save(path, quality=94, subsampling=0)
 
@@ -463,7 +564,7 @@ def bleed_slide(p, s, i, n, photo, path):
 def stat_slide(p, s, i, n, photo, path, parts):
     """The heading's own number as a giant lock-up (nothing is added: line above, figure, line below)."""
     w, h = W, H_POST; pre, num, post = parts
-    pic = duotone(_fit(source(photo), w, h, FOCUS[i % len(FOCUS)], 1.35), depth=0.25)
+    pic = duotone(_fit(source(photo,p), w, h, FOCUS[i % len(FOCUS)], 1.35), depth=0.25)
     im = grain(_dark(_dark(pic, _shade(w, h, ((0, 205), (0.35, 222), (1, 242)))), _vignette(w, h, 120)), 8)
     _label(im, p, i, n)
     d = ImageDraw.Draw(im); body = plain(s.get('body', '')); width = w - 2 * M
@@ -495,57 +596,33 @@ def inner_slide(p, s, i, n, photo, path):
 
 FUNNEL_TEXT = 'DAILY BRIEF + EVERY SOURCE ON TELEGRAM · LINK IN BIO'
 
-CTA_LINES = [  # rotated by story so the end slide doesn't feel canned
-    'Know someone who needs to see this? **Send it** to them.',
-    'Send this to the friend who **loves** this stuff.',
-    'Worth knowing. **Send it** to someone curious.',
-    'Save it. **Share it.** Stay ahead of the curve.',
-]
-
-
 def cta_text(p):
-    return CTA_LINES[sum(map(ord, p.get('topic', ''))) % len(CTA_LINES)]
-
-
-def _icon(d, kind, x, y, s=44, c=LIME):
-    """Simple line icons drawn in code (no emoji font needed): send, save, follow."""
-    wd = 4
-    if kind == 'send':
-        d.polygon([(x, y + s * 0.45), (x + s, y), (x + s * 0.62, y + s)], outline=c, width=wd)
-        d.line((x + s * 0.38, y + s * 0.6, x + s, y), fill=c, width=wd)
-    elif kind == 'save':
-        d.line([(x + s * 0.15, y + s), (x + s * 0.15, y), (x + s * 0.85, y), (x + s * 0.85, y + s), (x + s * 0.5, y + s * 0.68), (x + s * 0.15, y + s)], fill=c, width=wd, joint='curve')
-    else:
-        d.ellipse((x, y, x + s, y + s), outline=c, width=wd)
-        d.line((x + s / 2, y + s * 0.25, x + s / 2, y + s * 0.75), fill=c, width=wd)
-        d.line((x + s * 0.25, y + s / 2, x + s * 0.75, y + s / 2), fill=c, width=wd)
+    return p.get('question') or 'What would you **explore next?**'
 
 
 def cta_slide(p, n, photo, path):
-    w, h = W, H_POST
-    pic = duotone(_fit(source(photo), w, h, (0.5, 0.5), 1.1), depth=0.25)
-    im = grain(_dark(_dark(pic, _shade(w, h, ((0, 215), (0.5, 228), (1, 246)))), _vignette(w, h, 120)), 8)
+    """End on the story's own question. Keep the action and disclosure separate."""
+    if photo is None:
+        pic = art(W,H_POST,art_seed(p),phase=4.1,centre=0.30,scale=0.72)
+    else:
+        pic = duotone(_fit(photo,W,H_POST,(0.55,0.32),1.1),depth=0.34)
+    im = grain(_dark(pic,_shade(W,H_POST,((0,195),(0.16,12),(0.33,26),(0.49,218),(0.72,244),(1,255)))),5)
+    signature(im,M,84)
     d = ImageDraw.Draw(im)
-    d.rectangle((M, 74, M + 18, 92), fill=LIME); d.text((M + 34, 83), 'BEYOND KNOWN', font=font(28, 'mono'), fill=IVORY, anchor='lm')
-    d.text((w - M, 83), f'{n:02d} / {n:02d}', font=font(26, 'mono'), fill=SOFT, anchor='rm')
-    y, _ = rich(im, cta_text(p), M, 200, w - 2 * M, 520, 'display', 140, 80, leading=1.24, upper=True, shadow=True)
-    y += 64; d = ImageDraw.Draw(im)
-    rows = [('send', 'Send it to a friend'), ('save', 'Save it for later'), ('follow', f'Follow {handle()}')]
-    for k, (kind, label) in enumerate(rows):  # the first action is the one that spreads a post: it gets the solid button
-        solid = k == 0
-        d.rectangle((M, y, w - M, y + 104), fill=LIME if solid else None, outline=None if solid else (120, 126, 134), width=2)
-        _icon(d, kind, M + 32, y + 30, c=BG if solid else LIME)
-        f, label = fit_line(d, label, w - 2 * M - 150, 'semi', 40, 28)
-        d.text((M + 108, y + 52), label, font=f, fill=BG if solid else IVORY, anchor='lm'); y += 124
-    # The closing line points to the audience we own (the Telegram channel) when the draft has that funnel.
-    funnel = (p.get('funnel') or {}).get('telegram')
-    f, line = fit_line(d, FUNNEL_TEXT if funnel else 'ONE VERIFIED STORY. EVERY DAY.', w - 2 * M, 'mono', 26, 18)
-    d.text((M, y + 26), line, font=f, fill=LIME if funnel else SOFT)
-    dots(im, n, n - 1, M, h - FOOT)
-    sponsor = (p.get('sponsor') or {}).get('name')
-    if sponsor:  # small and honest: in the footer, never dressed up as part of the story
-        f, line = fit_line(d, 'PRESENTED BY ' + str(sponsor).upper(), w - 2 * M - 260, 'mono', 24, 16)
-        d.text((w - M, h - FOOT), line, font=f, fill=SOFT, anchor='rm')
+    d.text((W-M,84),f'{n:02d} / {n:02d}',font=font(26,'mono'),fill=SOFT,anchor='rm')
+    y,_ = rich(im,cta_text(p),M,590,W-2*M,447,'display',126,54,leading=1.19,upper=True,shadow=True)
+    d = ImageDraw.Draw(im)
+    d.line((M,y+50,W-M,y+50),width=2,fill=LINE)
+    f,line = fit_line(d,'Follow '+handle(),W-2*M,'semi',40,24)
+    d.text((M,y+104),line,font=f,fill=LIME,anchor='lm')
+    if (p.get('funnel') or {}).get('telegram'):
+        f,line=fit_line(d,FUNNEL_TEXT,W-2*M,'mono',24,16)
+        d.text((M,y+164),line,font=f,fill=SOFT,anchor='lm')
+    dots(im,n,n-1,M,H_POST-FOOT)
+    sponsor=(p.get('sponsor') or {}).get('name')
+    if sponsor:
+        f,line=fit_line(d,'PRESENTED BY '+str(sponsor).upper(),W-2*M-260,'mono',24,16)
+        d.text((W-M,H_POST-FOOT),line,font=f,fill=SOFT,anchor='rm')
     im.save(path, quality=94, subsampling=0)
 
 
@@ -579,20 +656,28 @@ FPS = 30
 BEAT = 0.5            # seconds per musical beat when no track was analysed (120 BPM, the built-in bed's tempo)
 END_CARD = 2.2        # seconds (rounded up to whole beats): time for payoff, follow prompt and a clean hold
 MAX_SECONDS = 16.0
-END_TEXT = 'The story goes **further.**'
+END_TEXT = 'Stay **curious.**'
 REEL_FUNNEL_TEXT = 'DAILY BRIEF + EVERY SOURCE ON TELEGRAM'  # the reel also plays outside Instagram: no "link in bio" in its frames
 
 
 def end_line():
     """The end card's follow button. The same video is posted as a Reel and as a Short, so it names no
     platform and no handle that exists on only one of them (REEL_END_LINE changes it)."""
-    return (_env('REEL_END_LINE') or "Follow for what's beyond")[:34].upper()
+    return (_env('REEL_END_LINE') or "Follow Beyond Known")[:34].upper()
+
+
+def _slide_beat(s):
+    h = str(s.get('heading', '')).strip()
+    b = str(s.get('body', '')).strip()
+    if b and (not h or plain(h).lower().startswith(('what ', 'read the '))):
+        return b
+    return h
 
 
 def beats(p):
-    """The reel's on-screen script: the writer's beats, else the hook + slide headings."""
+    """The reel's on-screen script: the writer's beats, else the hook + slide headings (or bodies for wrapper headings)."""
     b = [x for x in (p.get('reel_beats') or []) if isinstance(x, str) and plain(x).strip()]
-    if len(b) < 3: b = [''] + [s.get('heading', '') for s in (p.get('slides') or [])[1:4]]
+    if len(b) < 3: b = [''] + [_slide_beat(s) for s in (p.get('slides') or [])[1:4]]
     return ([hook_text(p)] + b[1:])[:5]  # beat 1 is always the cover's hook, so the reel and its thumbnail match; hook + up to 4 beats + end card stays under ~16 s
 
 
@@ -751,7 +836,11 @@ def display_pages(p):
     if start < len(words): sentences.append(words[start:])
     rest = sentences[1:]
     count = len(copy) - 1
-    if not rest or len(rest) < count: return pages(p)
+    if not rest: return pages(p)
+    if len(rest) < count:
+        # Sample whole beats in order, preserving the opening hook and final payoff.
+        count = len(rest)
+        copy = [copy[round(i * (len(copy) - 1) / count)] for i in range(count + 1)]
 
     hook = hook_text(p)
     out = [{'text': hook, 'k': 0, 'start': 0.0, 'sentence': True, 'stat': 0,
@@ -842,8 +931,22 @@ def _stat_text(im, g, words=None, color=IVORY, value=None):
     return y + num_h + gap + lab_h
 
 
-HOOK_SETTLE = (1.1, 1.05, 1.022, 1.008)   # a narrated reel opens harder: the hook lands from 10% over and is still within four frames
-SCAN = 7                                  # frames the lime scan line takes to cross the hook: the pattern break of the first quarter second
+HOOK_SETTLE = (1.065, 1.043, 1.026, 1.013, 1.005)
+
+
+def emphasis_frame(p, page):
+    """Light a matching editorial phrase at its spoken onset. Leave unmatched copy highlighted."""
+    v = narration(p)
+    if not v or v.get('timing') == 'estimated' or not page['start']: return None
+    def norm(word): return re.sub(r'[^a-z0-9]', '', word.lower())
+    marked = [norm(w) for w, flag in tokens(page['text']) if flag and norm(w)]
+    if not marked: return None
+    words = [w for w in v['words'] if page['start'] <= w[1] < page['ends'][-1]]
+    for i, word in enumerate(words):
+        if [norm(w[0]) for w in words[i:i+len(marked)]] == marked:
+            if page['start']+0.22 < word[1] < page['ends'][-1]-0.20:
+                return round((word[1]-CAPTION_LEAD)*FPS)
+    return None
 
 
 def _voiced_frames(p):
@@ -855,20 +958,21 @@ def _voiced_frames(p):
         return (layer.crop(box), box[0], box[1] - OV_TOP) if box else None
     def sprite(f0, until, rest, act=None, pop=SLAM, centred=False, anim=None):
         return {'f0': f0, 'until': max(until, f0 + len(pop)), 'rest': rest, 'act': act or rest, 'pop': pop, 'centred': centred, 'anim': anim or [], 'done': False}
-    pg = display_pages(p); glow = {}; screens = []
+    pg = display_pages(p); screens = []
     for n, g in enumerate(pg):
         f0 = max(0, round(g['start'] * FPS))
         if f0 >= end['frame']: break
         mine = []
         for t, a, b in g['hits']:
-            at = max(f0, round(t * FPS)); on, off = glow.get((n, a), (at, at))
+            at = max(f0, round(t * FPS))
+            off = (emphasis_frame(p,g) if len(g['hits'])==1 else None) or at
             if g['stat']:
                 rest = cut(lambda im: _stat_text(im, g, (a, b))); act = cut(lambda im: _stat_text(im, g, (a, b), LIME))
                 run = [cut(lambda im, v=v: _stat_text(im, g, (a, b), value=v)) for v in _count_up(tokens(g['text'])[0][0])[:-1]] if a == 0 else []
                 if rest: mine.append(sprite(at, off, rest, act, pop=(1.0,) * len(run) + SLAM if run else SLAM, anim=run))
             else:
                 rest = cut(lambda im: _reel_text(im, g['text'], g['k'], (a, b)))
-                act = cut(lambda im: _reel_text(im, g['text'], g['k'], (a, b), LIME)) if off > at else None
+                act = cut(lambda im: _reel_text(im, g['text'], g['k'], (a, b), hl=IVORY)) if off > at else None
                 if rest: mine.append(sprite(at, off, rest, act, pop=HOOK_SETTLE if g['k'] == 0 else SLAM, centred=g['k'] == 0))
         screens.append((f0, mine))
     card = [sprite(round((end['beat'] + j * step) * per * FPS), 0, c) for j, (a, b) in enumerate(parts(END_TEXT, int(end['beats'] * 0.5 / step) + 1))
@@ -892,9 +996,6 @@ def _voiced_frames(p):
             z = sp['pop'][age] if age < len(sp['pop']) else 1.0
             if z == 1.0: _stamp(im, img, x, y)
             else: _pop(im, img, x, y, z, sp['centred'])
-        if 0 < g <= SCAN:  # one lime line sweeps down the hook while it settles
-            y = round((REEL_TEXT_TOP - OV_TOP - 30) + (REEL_SAFE_BOTTOM - REEL_TEXT_TOP + 30) * (g / SCAN) ** 0.8)
-            ImageDraw.Draw(im, 'RGBA').rectangle((M, y, M + REEL_TEXT_W - 1, y + 5), fill=LIME + (round(230 * (1 - g / (SCAN + 1))),))
         yield im
 
 
@@ -931,28 +1032,29 @@ END_POP = (0.84, 0.96, 1.12, 1.0, 1.0, 1.0)  # CTA snaps in, overshoots, and set
 
 
 def _block(text, k):
-    """Type setting of beat k (None = the end card), and where its block sits: centred on REEL_MID, inside the safe zone."""
+    """Bottom-align the beat inside the safe column and reserve space for the follow line."""
     end = text is None; below = FOLLOW_H if end else 0
-    kw = dict(face='display', max_size=200 if k == 0 else 176, min_size=70, style='box', leading=1.36, upper=True)
+    kw = dict(face='display', max_size=159 if k == 0 else 142, min_size=58, leading=1.18, upper=True)
     box_h = REEL_SAFE_BOTTOM - REEL_TEXT_TOP - 16 - below
     size_h = rich(Image.new('RGBA', (8, 8)), END_TEXT if end else text, M, 0, REEL_TEXT_W, box_h, draw=False, **kw)[0]
-    top = min(max(REEL_TEXT_TOP, REEL_MID - (size_h + below) // 2), REEL_SAFE_BOTTOM - 16 - below - size_h)
+    top = max(REEL_TEXT_TOP, REEL_SAFE_BOTTOM - 32 - below - size_h)
     return kw, box_h, top
 
 
-def _reel_text(im, text, k, words=None, color=IVORY):
+def _reel_text(im, text, k, words=None, color=IVORY, hl=LIME):
     kw, box_h, top = _block(text, k)
-    return rich(im, END_TEXT if text is None else text, M, top, REEL_TEXT_W, box_h, shadow=True, words=words, color=color, **kw)[0]
+    return rich(im, END_TEXT if text is None else text, M, top, REEL_TEXT_W, box_h, shadow=True, words=words, color=color, hl=hl, **kw)[0]
 
 
 def _reel_hud(p, k, n, done=True):
-    """Transparent layer with what stays on screen: story-style progress segments, category, handle."""
+    """Transparent layer with what stays on screen: story-style progress segments, category, wordmark."""
     im = Image.new('RGBA', (W, H_REEL), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
     for j in range(n):  # the viewer sees it is short
         x0, x1 = _segment(j, n)
         d.rectangle((x0, REEL_TOP - 40, x1, REEL_TOP - 33), fill=LIME + (255,) if j < k or (j == k and done) else (255, 255, 255, 90))
-    chip(im, p.get('category', 'Science'), M, REEL_TOP + 10, size=26)
-    watermark(im, (M + REEL_TEXT_W, REEL_TOP + 10 + 22), 26, 'rm')  # inside the column both players leave free
+    signature(im, M, REEL_TOP + 30)
+    f,cat = fit_line(d,str(p.get('category','Science')).upper(),REEL_TEXT_W-305,'mono',26,17)
+    d.text((M+REEL_TEXT_W,REEL_TOP+30),cat,font=f,fill=LIME,anchor='rm')
     return im
 
 
@@ -989,7 +1091,7 @@ def _reel_layer(p, k, n, text, words=None):
 
 OV_TOP = REEL_TOP - 60                    # the animated strip piped to FFmpeg: everything that changes is inside it
 OV_H = REEL_SAFE_BOTTOM + 60 - OV_TOP
-SLAM = (1.14, 0.97, 1.015)                # a part lands big on the beat's frame, dips, then settles: 3 frames
+SLAM = (1.075, 1.041, 1.019, 1.006)
 SETTLE = (1.045, 1.02, 1.006)             # the hook is whole on frame 1 and only settles
 
 
@@ -1077,7 +1179,7 @@ def frames(p):
 def _camera(p):
     """FFmpeg expressions for the moving background, cut to the same grid as the text: on every cut the
     picture whips to another part of the photo and punches in, then drifts; it breathes on every beat
-    of the music and shakes once under the hook. Returns (zoom, pan -1..1, cut times in seconds)."""
+    of the music. Returns (zoom, pan -1..1, cut times in seconds)."""
     segs = plan(p); per = period(p); voiced = bool(narration(p))
     look = [0.0, -0.8, 0.75, -0.4, 0.85, 0.1, -0.7]
     zoom, pan = [], []
@@ -1159,7 +1261,7 @@ def sfx_cues(p):
 
 ZOOM_MAX = 1.28  # the background is prepared this much larger than the frame, so zooming in never upscales
 ZOOM_MIN = 1.04  # ...and the camera never pulls back further than this
-FLASH = (0.2, 0.11, 0.05)  # white flash on a cut: opacity on the cut's frame and the two after it
+
 
 
 BG_SCALE = 0.75   # stock footage is prepared at this share of the still background's size: it moves, sits half-sunk in obsidian behind the text, and the 2-vCPU runner renders it in time
@@ -1212,8 +1314,8 @@ def footage(p, clips, folder):
         used[i] += d
         chains.append(f"[{k}:v]fps={FPS},scale={pw}:{ph}:force_original_aspect_ratio=increase:flags=bilinear,crop={pw}:{ph},setsar=1,format=yuv420p,"
                       f"tpad=stop=-1:stop_mode=clone,trim=end_frame={s['frames']},setpts=PTS-STARTPTS[s{k}]")
-    # The house grade (design.grade) and the 50% blend with the background colour, in YUV so it costs almost nothing.
-    look = 'eq=contrast=1.1:saturation=1.14,lutyuv=y=val*0.5+14:u=(val-128)*0.5+129:v=(val-128)*0.5+127'
+    # Keep the subject bright. A separate gradient provides contrast behind the type.
+    look = 'eq=contrast=1.06:saturation=1.09,lutyuv=y=val*0.90+3'
     graph = ';'.join(chains) + ';' + ''.join(f'[s{k}]' for k in range(len(segs))) + f'concat=n={len(segs)}:v=1:a=0,{look}[v]'
     out = Path(folder) / 'reel-footage.mp4'
     try:
@@ -1226,40 +1328,88 @@ def footage(p, clips, folder):
         out.unlink(missing_ok=True); return None
 
 
+def _lower_waves(im, phase, seed):
+    """Low-contrast contour lines behind the player controls. No information lives here."""
+    w,h = im.size
+    d = ImageDraw.Draw(im)
+    tint = [(56,162,180),(140,117,214),(83,183,132)][seed%3]
+    for j in range(49):
+        f = j/48
+        line = []
+        for i in range(81):
+            u = i/80
+            y = 0.79 + f*0.2 + 0.055*math.sin(4*u+phase+2*f) + 0.04*math.cos(6*u-phase-3*f)
+            line.append((u*w,y*h))
+        light = 0.1 + 0.45*(1-f)**2
+        d.line(line,fill=tuple(int(a+(b-a)*light) for a,b in zip(BG,tint)))
+
+
+def _motion_art(p, folder):
+    """Render the abstract fallback directly with the type, without a second video encode."""
+    segs = plan(p)
+    total = sum(s['frames'] for s in segs)
+    seed = art_seed(p)
+    video = folder / 'reel.mp4'
+    cmd = ['ffmpeg','-hide_banner','-loglevel','error','-y','-f','rawvideo','-pix_fmt','rgb24',
+           '-s',f'{W}x{H_REEL}','-framerate',str(FPS),'-i','-','-an','-c:v','libx264',
+           '-preset','superfast','-crf','18','-maxrate',REEL_MAXRATE,'-bufsize','12M',
+           '-threads','2','-pix_fmt','yuv420p','-movflags','+faststart',str(video)]
+    mask = _shade(720,1280,((0,160),(0.16,145),(0.22,0),(0.39,0),(0.47,180),(0.60,229),(1,60)))
+    k = 0
+    with subprocess.Popen(cmd,stdin=subprocess.PIPE) as proc:
+        for index, overlay in enumerate(frames(p)):
+            if k+1<len(segs) and index>=segs[k+1]['frame']: k+=1
+            # Alternate a full silhouette with detail shots. The last view returns to the first.
+            seg = segs[k]
+            t = (index-seg['frame'])/seg['frames']
+            phase = math.tau*index/total
+            detail = k%2 and k<len(segs)-1
+            scale = 1.52-0.26*t if detail else 0.64 + 0.07*math.sin(math.pi*t)
+            pic = art(720,1280,seed,phase,centre=0.313,scale=scale)
+            _lower_waves(pic,phase,seed)
+            frame = _dark(pic,mask).resize((W,H_REEL),Image.BILINEAR)
+            frame.paste(overlay,(0,OV_TOP),overlay)
+            proc.stdin.write(frame.tobytes())
+    if proc.returncode: raise RuntimeError('FFmpeg could not encode the animated artwork')
+    return video
+
+
 def reel(p, folder, photo=None, moving=None):
-    """Render the reel (silent; main lays the soundtrack under it): the moving background is computed by
-    FFmpeg from one prepared image, the animated text strip is drawn here frame by frame and piped in.
-    `moving` is footage()'s video: it replaces the still (cuts instead of whips, same punch, flash and shade)."""
+    """Encode at the same frame rate and dimensions across stock footage, photos and motion art."""
     if not shutil.which('ffmpeg'): raise RuntimeError('Install FFmpeg for Reels')
     folder.mkdir(parents=True, exist_ok=True)
-    if moving is not None:
-        try: return _render(p, folder, photo, Path(moving))
-        except RuntimeError as e: LOG.warning('Reel with stock footage failed (%s); rendering it over the still photo', str(e)[-200:])
-    return _render(p, folder, photo, None)
+    p['reel_seconds'] = reel_seconds(p)
+    p.pop('motion_art',None)
+    if moving is None and photo is None:
+        try:
+            video = _motion_art(p,folder)
+            p['motion_art'] = True
+            return video
+        except (OSError,RuntimeError) as e:
+            LOG.warning('Motion artwork unavailable (%s), using a still',type(e).__name__)
+    # main.render owns the stock fallback so clip credits describe the file actually delivered.
+    return _render(p, folder, photo, Path(moving) if moving is not None else None)
 
 
 def _render(p, folder, photo, moving):
     total = sum(s['frames'] for s in plan(p))
     # Background: graded, evenly darkened so every beat reads, wide enough to pan across a landscape photo.
-    src = source(photo); cw, hs = _bg_size(); full = ZOOM_MAX
+    src = source(photo,p); cw, hs = _bg_size(); full = ZOOM_MAX
     if moving is None and narration(p):  # a narrated reel is twice as long: its still is prepared smaller too, so the 2-vCPU runner keeps its pace
         cw, hs, full = 2 * round(cw * BG_SCALE / 2), 2 * round(hs * BG_SCALE / 2), ZOOM_MAX * BG_SCALE
     ws = 2 * round(min(max(cw, src.width * hs / src.height), W * 2.6 * full / ZOOM_MAX) / 2)
-    bg = Image.blend(Image.new('RGB', (ws, hs), BG), grade(_fit(src, ws, hs)), 0.5 if photo is not None else 1.0)
+    bg = Image.blend(Image.new('RGB', (ws, hs), BG), grade(_fit(src, ws, hs)), 0.94 if photo is not None else 1.0)
     bg_path = folder / 'reel-bg.jpg'; bg.save(bg_path, quality=90)
     shade = Image.new('RGBA', (W, H_REEL), BG + (0,))  # still vignette over the moving picture: top and bottom sink into obsidian
-    shade.putalpha(ImageChops.lighter(_shade(W, H_REEL, ((0, 170), (0.16, 60), (0.3, 30), (0.62, 60), (0.8, 170), (1, 225))), _vignette(W, H_REEL, 120)))
+    shade.putalpha(ImageChops.lighter(_shade(W, H_REEL, ((0, 190), (0.16, 168), (0.24, 24), (0.34, 30), (0.43, 160), (0.56, 202), (0.66, 170), (0.8, 90), (1, 212))), _vignette(W, H_REEL, 120)))
     shade_path = folder / 'reel-shade.png'; shade.save(shade_path)
-    zoom, pan, cuts = _camera(p)
-    shake = '7*sin(55*t)*exp(-5*t)'
-    still = f'loop=loop=-1:size=1:start=0,setpts=N/{FPS}/TB'  # decode each still once, then repeat it
-    flash = ','.join("drawbox=x=0:y=0:w=iw:h=ih:t=fill:color=white@{}:enable='{}'".format(
-        a, '+'.join(f'between(t,{c + j / FPS - 0.004:.4f},{c + j / FPS + 0.004:.4f})' for c in cuts)) for j, a in enumerate(FLASH))
+    zoom, pan, _ = _camera(p)
+    still = f'loop=loop=-1:size=1:start=0,setpts=N/{FPS}/TB'
     graph = (f"[0:v]format=yuv420p,{still},crop={cw}:{hs}:x='(iw-{cw})/2*(1+max(-1,min(1,{pan})))':y=0,"
              f"scale=w='2*trunc(iw*({zoom})/{full}/2)':h='2*trunc(ih*({zoom})/{full}/2)':eval=frame:flags=bilinear[pic];"
              f"color=c=black:s={W}x{H_REEL}:r={FPS},format=yuv420p[base];"
-             f"[base][pic]overlay=x='max(W-w,min(0,(W-w)/2+{shake}))':y='max(H-h,min(0,(H-h)/2+{shake}))':eval=frame:shortest=1:format=yuv420[cam];"
-             f"[cam]{flash}[lit];[1:v]format=yuva420p,{still}[shade];[lit][shade]overlay=0:0:format=yuv420[dim];"
+             f"[base][pic]overlay=x='max(W-w,min(0,(W-w)/2))':y='max(H-h,min(0,(H-h)/2))':eval=frame:shortest=1:format=yuv420[cam];"
+             f"[1:v]format=yuva420p,{still}[shade];[cam][shade]overlay=0:0:format=yuv420[dim];"
              f"[dim][2:v]overlay=0:{OV_TOP}:eof_action=repeat:format=yuv420,format=yuv420p[v]")
     if moving is not None:  # the prepared footage is already cropped, graded and cut: it only needs the camera's punch
         graph = (f"[0:v]format=yuv420p,scale=w='2*trunc(iw*({zoom})/{ZOOM_MAX * BG_SCALE}/2)':h='2*trunc(ih*({zoom})/{ZOOM_MAX * BG_SCALE}/2)':eval=frame:flags=bilinear[pic];"

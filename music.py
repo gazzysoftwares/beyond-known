@@ -85,6 +85,7 @@ def candidates(moods, seconds):
 
 def download(url, folder):
     if urlparse(url).scheme != 'https' or urlparse(url).hostname not in HOSTS: raise ValueError('music host not allowed')
+    Path(folder).mkdir(parents=True, exist_ok=True)
     path = Path(folder) / ('music' + (Path(urlparse(url).path).suffix or '.mp3'))
     for attempt in range(2):
         r = requests.get(url, headers=UA, timeout=30, stream=True)

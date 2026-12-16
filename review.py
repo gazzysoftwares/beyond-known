@@ -60,9 +60,31 @@ def send_review(day, token, paths, caption_text, package, fmt, chat_id=None):
     # The preview's message ids, so a Reject can delete the whole draft (reel, slides and buttons) at once.
     media_ids = [m['message_id'] for m in sent if isinstance(m, dict) and m.get('message_id')]
     image = package.get('image') or {}; sponsor = package.get('sponsor') or {}; funnel = package.get('funnel') or {}
+    brief = len(package.get('brief') or [])
+    status = [f'Brief points: {brief}']
+    warn = brief < 2
+    if package.get('reel_failure'):
+        status.append('Carousel only · Reel failed: '+package['reel_failure'])
+        warn = True
+    if fmt in ('reel', 'both'):
+        engine = (package.get('voice') or {}).get('engine')
+        clips = len(package.get('clips') or [])
+        background = 'motion art' if package.get('motion_art') else 'still photo' if image else 'still artwork'
+        status += [f"Voiceover: {engine.capitalize() if engine else 'none'}", f"Clips: {clips or background}"]
+        warn = warn or not engine or not clips
+        check = package.get('reel_check')
+        if check: status.append(f"Export checked · {check['seconds']}s · peak {check['peak_db']} dBFS")
+        if package.get('audio_recovery'): status.append('Audio fallback: '+package['audio_recovery'])
+        if clips:
+            opening = package['clips'][0].get('query')
+            if opening: status.append(f'Opening search: {opening}')
+        if package.get('experiment_start'): status.append(f"Hook: {package.get('hook_style', 'other')}")
     header = (("⚠️ BASIC CARD (made without AI, NOT fact-checked): check the quotes before approving\n" if package.get('basic') else '')
+              + ('⚠️ ' if warn else '') + ' · '.join(status) + '\n'
               + f"📝 Beyond Known draft for {day}\n{package.get('category', '')} · {package.get('topic', '')}\n"
               + ("🎬 + 🖼 Reel and carousel of the same story: ONE approval covers both.\n" if both else '')
+              + ''.join(f"⚠️ {note}\n" for note in package.get('copy_notes') or [])
+              + (f"First comment: {package['first_comment']}\n" if package.get('first_comment') else '')
               + f"Fact-check: {str((package.get('review') or {}).get('reason', ''))[:300]}\n"
               + (f"Image: {image.get('credit', '')}\n" if image else '')
               + (f"Music: {(package.get('music') or {}).get('credit', '')}\n" if package.get('music') else '')
@@ -72,7 +94,20 @@ def send_review(day, token, paths, caption_text, package, fmt, chat_id=None):
               + '\n— Caption' + (' (same on the reel and the carousel)' if both else '') + ' —\n')
     footer = ('\n\nApprove to post it: the reel goes out at the next scheduled run (18:53 or 21:17 IST), the carousel at a later run, at least 2 hours after. No answer = not posted.'
               if both else '\n\nApprove to post it at the next scheduled run (18:53 or 21:17 IST). No answer = not posted.')
-    text = header + caption_text[:CAPTION_LIMIT - len(header) - len(footer)] + footer
+    text = header + caption_text + footer
+    # Send overflow before exposing approval buttons. Include those IDs in reject cleanup.
+    if len(text) > CAPTION_LIMIT:
+        preview = header + caption_text
+        while preview:
+            end = len(preview)
+            if end > CAPTION_LIMIT:
+                end = preview.rfind('\n', 1, CAPTION_LIMIT)
+                end = end + 1 if end > 0 else CAPTION_LIMIT
+            part, preview = preview[:end], preview[end:]
+            if not part.strip(): continue
+            result = call('sendMessage', {'chat_id': chat, 'text': part, 'disable_web_page_preview': 'true'})
+            media_ids.append(result['message_id'])
+        text = f"Beyond Known draft for {day} · {package.get('topic', '')}\n" + ' · '.join(status) + '\nFull preview above.' + footer
     buttons = {'inline_keyboard': [[{'text': '✅ Approve', 'callback_data': f'a:{day}:{token}'},
                                     {'text': '❌ Reject', 'callback_data': f'r:{day}:{token}'}]]}
     msg = call('sendMessage', {'chat_id': chat, 'text': text, 'disable_web_page_preview': 'true', 'reply_markup': json.dumps(buttons)})

@@ -14,8 +14,8 @@ GitHub Actions (backup cron 04:40 / 13:38 / 16:30 UTC + manual dispatch; Cloudfl
        │    └─ bk_consume_quota() atomic free-tier counters
        ├─ Telegram public previews of 16 channels (leads) + 23 science / tech / cybersecurity RSS feeds
        │    (evidence, ranked so stories covered by several sites come first)
-       ├─ Instagram results per niche → a niche scoring ≥1.5× the account average ("viral") is kept going
-       ├─ AI draft (Gemini free tier → Groq fallback) → needs ≥2 different source sites → one repair try → AI fact-check
+       ├─ Instagram results per niche → repeated outperformance informs topic selection
+       ├─ AI draft (Gemini free tier only in live config) → needs ≥2 different source sites → one repair try → AI fact-check
        ├─ cover photo from Openverse (no key; public domain / CC0 / CC BY only, credited) → Pillow slides / FFmpeg reel
        ├─ Supabase Storage (public bucket, temporary) → Telegram bot: slides + caption + ✅/❌ buttons
        │    tap → Supabase Edge Function `telegram-review` (webhook) → bk_review() records the decision
@@ -38,6 +38,24 @@ not zero. Niche steering compares interactions per reach and averages a story's 
 carousel results so raw reach or one format cannot dominate. Recent post insights and the private comment
 digest are collected at most once per account-local day before drafting, including on no-draft days;
 comment digests stay out of configured quiet hours.
+
+**How Instagram results guide drafting.** Once analytics rows contain snapshot fields, each draft
+uses one observation window across posts, either 24–48 hours or 168–192 hours after publication.
+The selection prefers windows with three complete stories, then usable creative examples, then
+more complete stories and more observations. Ties favor the earlier window. Older databases with
+no snapshot fields use the latest counts until collection starts. During the transition, a draft
+may receive no guidance. Missing observations are never filled from another window.
+
+For each format, a metric needs at least three measured posts with hooks and some variation
+before the writer sees examples. Reel shares and carousel saves per 1,000 accounts reached can
+guide structure even when repost counts are missing. Topic rankings still require complete
+interaction counts on at least three stories. The writer receives examples in its existing request.
+
+The weekly admin digest also looks back 30 story days for live Reels. It shows median shares per
+1,000 reached and skip percentage at 24–48 hours by background and by planned video duration.
+Each displayed metric needs three readings in its group. Older Reels without recorded duration
+stay out of the length groups. A Reel can contribute to both a length group and a background group.
+Treat differences as ideas for a controlled comparison. Editing settings stay unchanged.
 
 ## 1. Supabase
 
@@ -77,7 +95,7 @@ Repository → Settings → Secrets and variables → Actions.
 |---|---|
 | `SUPABASE_SECRET_KEY` | **required** – database + storage |
 | `GEMINI_API_KEY` | **required for `run`** – free tier, no billing: https://aistudio.google.com/apikey (already set) |
-| `AI_API_KEY` | optional – for an OpenAI-compatible provider (`AI_BASE_URL`) |
+| `AI_API_KEY` | optional secret for an OpenAI-compatible fallback; unused in the live Gemini-only config |
 | `IG_ACCESS_TOKEN` | only when `AUTO_PUBLISH=true` |
 | `TELEGRAM_BOT_TOKEN` | your review bot's token from @BotFather (turns on approval before posting) |
 | `TELEGRAM_WEBHOOK_SECRET` | shared with the Edge Function so only Telegram can call it (already set) |
@@ -89,15 +107,19 @@ Repository → Settings → Secrets and variables → Actions.
 | Variables (plain text) | Example |
 |---|---|
 | `SUPABASE_URL` | `https://zojfhctgxhfeogpnzihk.supabase.co` (already set) |
-| `GEMINI_MODEL` | optional – empty = auto-select the newest stable Flash model the key can use |
-| `AI_PROVIDER`, `AI_BASE_URL`, `AI_MODEL` | optional OpenAI-compatible fallback (e.g. Groq or OpenRouter free tiers; key in the `AI_API_KEY` secret) |
-| `AI_BASE_URL`, `AI_MODEL` | `https://api.groq.com/openai/v1`, `openai/gpt-oss-120b` (already set; key in the `AI_API_KEY` secret) |
+| `AI_PROVIDER` | `gemini` in the live config; prevents fallback to a provider that might meter usage |
+| `GEMINI_MODEL` | Leave unset to discover available Flash models, or give a comma-separated list in preference order |
+| `GEMINI_TIMEOUT_SECONDS` | 60 seconds per request before trying another model |
+| `AI_DAILY_REQUEST_LIMIT` | 20 generation attempts per provider, including timeouts, retries and model changes |
+| `QUALITY_REPORT` | Defaults to `on`. Sends a private seven-day digest to the configured Telegram admin. Use `off` to disable. |
+| `HOOK_EXPERIMENT_START` | Optional local start date in YYYY-MM-DD form. Leave blank to disable. For up to 14 published trial Reels, the writer alternates requests for number and consequence hooks when supported by the sources. The private digest compares shares and skip rates by the actual hook style at each observation window. |
+| `AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY` | Groq fallback is configured but inactive while `AI_PROVIDER=gemini`; enable only after verifying that account's no-charge tier |
 | `AUTO_PUBLISH` | `false` until you have reviewed several drafts |
 | `IG_USER_ID`, `IG_API_VERSION` | from your Meta app |
 | `IG_INSIGHT_METRICS`, `IG_REEL_INSIGHT_METRICS` | optional API metrics stored with each post; the Reel metrics include average watch time and first-3-second skip rate |
 | `IG_CAROUSEL_INSIGHT_METRICS`, `IG_ACCOUNT_INSIGHT_METRICS` | optional per-post follows/profile actions and account profile visits/link taps for conversion tracking |
 | `TELEGRAM_POST_CHAT_ID` | optional – `@yourchannel` or `-100…` id: approved drafts are also posted to this Telegram channel (the bot must be a channel admin with "Post messages"; `telegram-setup` checks it) |
-| `CONTENT_MODE` | optional – `auto` (default: AI writes; if every AI provider is down or over its limit, a basic card is made instead), `ai` (never fall back), `basic` (never use AI: a "story of the day" card with the headline, a short quote from each of two sites and both links; needs no AI key) |
+| `CONTENT_MODE` | optional – `ai` (default: AI writes; skips/retries rather than falling back to a basic card), `auto` (offers a reviewed basic card only on the final allowed attempt if all providers are down or capped), `basic` (never use AI: a "story of the day" card with the headline, a short quote from each of two sites and both links; needs no AI key) |
 | `REQUIRE_APPROVAL`, `REVIEW_HOURS`, `IMAGES` | optional – `true`, `36`, `true` |
 | `QUIET_HOURS` | optional – `23-8` (IST hours when nothing posts; an approval made then waits for the next daytime run), `off` to disable |
 | `TELEGRAM_CHANNELS` | optional – empty = built-in 16 channels (@scihubAI and the 15 channels of the "Tech" folder). `TELEGRAM_FOLDERS` accepts `t.me/addlist/…` links, but Telegram's public folder page doesn't list its channels, so list @usernames instead |
@@ -106,7 +128,7 @@ Repository → Settings → Secrets and variables → Actions.
 | `VOICEOVER` | **set to `gemini`**: Gemini TTS narrates (free tier), Kokoro is the automatic fallback, captions are aligned word by word. `auto` (the code's default) = Kokoro only, nothing hosted is called; `off` = music only. Read "Narrated reels" |
 | `VOICE_GEMINI_NAME`, `GEMINI_TTS_MODEL`, `TTS_DAILY_REQUEST_LIMIT` | optional – `Puck` (the Gemini narrator: one of the 30 prebuilt voices; keep one), empty (= `gemini-3.8-flash-tts`, then `-lite`), `3` |
 | `VOICE_NAME`, `VOICE_SPEED`, `VOICE_PROSODY` | optional – `af_heart`, `1.15`, `on`: the Kokoro narrator (the fallback), its average reading speed, and the sentence-by-sentence read with pauses (`off` = one flat run) |
-| `REEL_SFX`, `REEL_END_LINE` | optional – `on` (generated whoosh/impact/riser under a narrated reel), `Follow for what's beyond` (the animated end-card button; the reel is also a YouTube Short, so name no platform) |
+| `REEL_SFX`, `REEL_END_LINE` | optional – `on` (generated whoosh/impact/riser under a narrated reel), `Follow Beyond Known` (the animated end-card button; the reel is also a YouTube Short, so name no platform) |
 | `REEL_VIDEO` | optional – `auto` (default: stock footage behind the reel when drafts are reviewed and a footage key is set), `true`, `false` (always the still photo) |
 | `REEL_MAX_SECONDS` | optional – `30`: the longest a narrated reel may be (the script is written for 15-25 s; never over 59, so it is always a valid Short). Raise it only together with a longer script |
 | `IG_AI_LABEL` | optional – `true`: narrated reels are published with Instagram's "AI info" label; `false` = you add it by hand |
@@ -172,32 +194,38 @@ Supabase project from pausing.
 
 - **Telegram channel** (scihubAI-style): ONE image (the clean photo, or the reel) with an emoji + bold
   headline, a 1-2 sentence summary with key phrases in bold, linked sources, credits and the channel tag.
-- **Instagram**: emoji headline, the sponsor disclosure when there is a sponsor, 2-3 short lines, the
-  explainer points, a send/save line, a question to invite comments, one line pointing to the Telegram
-  channel, source names, credits, a follow line and 3-5 hashtags; never over 2,200 characters. The reel
-  and the carousel of one story share the caption. 5 slides with short text (heading <= 55, body <= 120
-  characters).
+- **Instagram**. The Reel and carousel share a caption. A sponsor disclosure goes directly under
+  the headline. The caption removes an exact opening echo of the headline and skips repeated
+  explainer points. The app adds one invitation, preferring the Telegram link when configured,
+  then the story question if it is not the first comment, then a save or send suggestion.
+  Credits, disclosures and sources take priority over optional facts within the 2,200-character
+  limit. Older packages without `caption_prompt` keep their original caption format.
 - **Hashtags** (`hashtags.py`): built by code, not left to the AI. Each post gets 1-2 story tags from the
   writer (the named subject, cleaned to CamelCase), 2 niche tags from a curated per-category vocabulary
   (rotated by story so posts don't repeat one block) and the category's broad tag: 3-5 in total, which is
   Instagram's own guidance. Engagement bait (#follow4follow, #viral, #fyp...), generic filler, duplicates,
   digit-only and over-long tags are dropped. A bad tag never blocks a post.
-- **Hooks**: the cover/reel hook is written to stop the scroll (a startling number, a contradiction, the
-  stake for the reader) but must be literally true and paid off by the slides; the fact-check reviews it
-  like every other line (see `editorial.md`).
-- **Slide design** (`design.py`): 1080x1350. Cover: graded photo, huge condensed-caps hook (Anton) with the
-  key words on a lime marker, one-line deck. Inner slides share one grid (index/category row, heading,
-  rule, body, progress footer) in three layouts: a colour photo panel, a full-bleed duotone crop, and a
-  giant stat lock-up whenever the heading contains a number (only the heading's own words are shown).
-  Each slide uses a different crop of the cover photo; film grain and a vignette tie them together. The
-  end slide asks for send/save/follow, points to the Telegram channel when one is set, and shows a small
-  "PRESENTED BY" in the footer when the story has a sponsor. Over-long text shrinks, then is cut with an
-  ellipsis: it never fails the run.
+- **Hooks**. The initial writing request can return two alternate wordings of the same opening.
+  Local scoring prefers concise wording, a recognizable subject and overlap with multiple cited
+  sources. Alternatives that change detected figures or qualifiers are excluded. The original
+  wins ties and remains the fallback when no option qualifies. The selected hook goes through
+  validation and fact-checking before rendering. Keyword matching cannot establish truth.
+  Telegram flags repeated slide bodies and Reel beats for the reviewer without requiring a rewrite.
+- **Slide design** (`design.py`, 1080×1350). An eclipse mark and wordmark identify the story.
+  The cover uses condensed type with lime emphasis. Interior pages alternate between framed
+  details, an ivory page, a full-bleed crop and a large statistic taken from the heading.
+  The last slide uses the story question and one follow prompt. The Telegram pointer and
+  sponsor disclosure remain visible when configured.
+- **Original artwork**. If a photo is unavailable, a stable topic seed picks one of three
+  abstract 3D curves. The Reel animates its depth, tilt and lighting when it also has no
+  usable clips. Telegram identifies this as motion art. These decorative shapes are not
+  scientific diagrams. `python main.py demo --format both` renders the offline trefoil
+  example with a generated soundtrack, without contacting any publishing service.
 - **Reel** (`design.py`, 1080x1920, 30 fps, 10-16 s): the soundtrack is chosen and analysed FIRST
   (`music.analyse`: tempo, beat positions and the strongest stretch, with FFmpeg and plain Python, no
   extra dependency). The reel is then cut to that beat grid: every cut starts on a beat and lasts a whole
-  number of beats, text lands in parts on beats/half-beats with a 3-frame slam, the background whips to
-  a new crop of the photo and flashes on each cut and pulses on every beat. The track starts on the
+  number of beats. Text lands on beats or half-beats. The upper part of the frame stays
+  bright for the subject, and a fixed gradient grounds the caption area. The track starts on the
   chosen beat, sample-accurately. The hook is complete on frame 1. The grid is saved in the package
   (`reel_sync`). `mode: refresh-audio` cannot re-cut an existing reel, so it nudges the new track's tempo
   (at most 8%) to the reel's grid; if the tempi are further apart the cuts will not sit on that track's beat.
@@ -254,7 +282,15 @@ Supabase project from pausing.
       semitones (5th-95th percentile). The pauses are the audible change; the pitch gain is small, because
       this voice already moved inside a sentence. It is still a synthetic read: Gemini is the expressive one.
     When every engine fails, or the audio's length is implausible for its word count, the reel is made as
-    before: music only. The day never fails for the voice.
+    before with music only. If the soundtrack mix fails, the app first retries with the original
+    narration, the built-in music bed and no effects. A second failure allows a music-only mix.
+  - *Final export check*. Before uploading a daily Reel or replacing its soundtrack, FFprobe checks
+    for 1080×1920 video and audio. Each stream must be within 0.25 seconds of the planned edit.
+    FFmpeg decodes the export, rejecting decode errors, peaks below −45 dBFS and continuous black
+    frames lasting at least 0.8 seconds. These are internal quality thresholds. Review still needs
+    a listening check for speech clarity and sync. Telegram shows the export duration, audio peak
+    and any fallback. If validation fails in both-format mode, the carousel proceeds alone.
+    In Reel-only mode the run fails before uploading, allowing a later draft attempt.
   - *Picture*: speech starts on frame 1 (leading silence is cut; audio that starts later than 0.3 s is
     refused) while the hook stands whole on screen. After the opening sentence, the reel shows the
     separate `reel_beats` copy as complete, concise editorial statements, one beat per sentence turn.
@@ -262,10 +298,10 @@ Supabase project from pausing.
     while the voice carries the explanation. These beats are fact-checked with the rest of the draft,
     and older drafts without them fall back to the timed transcript. Word timings remain in the package
     (`reel_voice.words`: word, start, end, highlighted) for audio alignment. The edit (all in `design.py`):
-    - *Text beats*: the hook appears on frame 1; each later beat arrives as a single readable phrase,
-      with the writer's marked words on a lime highlight. The camera punches in on key phrases.
-    - *First second*: the picture snaps out from a 16% punch-in within 0.3 s, the hook lands from 10% over
-      and a lime scan line crosses it, with a low impact under the first word.
+    - *Text beats*. The hook appears on frame one. Later editorial phrases appear whole.
+      When a highlighted phrase matches aligned speech in that beat, it turns lime just
+      before the narrator says it. With estimated timestamps the emphasis is visible throughout.
+    - *First second*. A short zoom settles under the hook, with a low impact under the first word.
     - *Cuts*: on the music's beat, at the beat nearest each sentence or phrase start, 1.1-2.6 s apart, so
       something changes every 1.5-3 s; the camera also punches in 4.5% when a marked text beat lands
       (never within 0.45 s of a cut).
@@ -287,7 +323,7 @@ Supabase project from pausing.
     https://services.google.com/fh/files/misc/universalsafezones-youtube.pdf; it is published for ads, the
     strictest figures Google gives). Only the thin progress bar sits above it, and the text beat's pop is
     held inside the same column. Nothing in the frames names
-    a platform: the end card closes on "The story goes further" and lands an animated "Follow for what's beyond"
+    a platform: the end card closes on "Stay curious" and lands an animated "Follow Beyond Known"
     button (`REEL_END_LINE` changes its wording); with the funnel it also points to "Daily brief + every source on Telegram"
     without "link in bio". The ending holds for about 2.5 seconds. A reel is never longer than 59 s,
     whatever `REEL_MAX_SECONDS` says. Uploading to YouTube is not built: it needs your Google OAuth client.
@@ -349,7 +385,9 @@ only made while that limit still has room for the story's remaining feed post, a
 own daily counter (`IG_DAILY_STORY_LIMIT`, 2): they never use a feed slot. Stories can't carry link
 stickers through the API.
 
-**First comment** (`IG_SEED_COMMENT`, on). The draft's `question` is posted as the account's own first
+**First comment** (`IG_SEED_COMMENT`, on). New drafts show the planned first comment in Telegram.
+Switching this off after review still suppresses posting. Switching it on cannot add an unseen
+comment to a new draft prepared with the setting off. The story question is posted as the account's own first
 comment (`POST /{media-id}/comments`) to start replies. It needs `instagram_business_manage_comments`
 (Instagram login) or `instagram_manage_comments` (Facebook login); without it the step is skipped with
 one info line. Story and comment run once, in the run that published the post, never from a retry or a
@@ -425,7 +463,7 @@ Everything that decides what happens (schedule, order of steps, locks, quotas, v
 is plain code. AI (Gemini/Groq) is only called to write the post, pick a photo and fact-check. With
 `CONTENT_MODE=basic` no AI is used at all: the run builds a card from the best story reported by two
 sites. Basic cards are not fact-checked, so they are always flagged in Telegram and are refused unless
-Telegram review is on. In the default `auto` mode they are made only when every AI provider is down.
+Telegram review is on. In `CONTENT_MODE=auto`, basic cards are made only on the final allowed attempt when every provider is unavailable. The default `ai` mode skips/retries rather than publishing un-fact-checked fallback cards.
 
 ### Telegram review (free)
 
@@ -486,11 +524,27 @@ renewal keeps failing, the bot warns you on Telegram 10 days before expiry.
 - `draft`, `approved`, `rejected`, `expired`, `publishing` and `published` days are never re-claimed.
   `bk_begin_publish` gives one run ownership of an approved draft before it is posted; if posting
   fails before `media_publish`, the draft stays approved and a later run retries. A `failed` day, or a `running`
-  day whose lease expired (job killed by the timeout), gets one retry (`MAX_ATTEMPTS_PER_DAY=2`).
+  day whose lease expired (job killed by the timeout), gets up to two retries (`MAX_ATTEMPTS_PER_DAY=3`). Backup runs can also consume attempts.
+- New drafts store a hash of each media URL in order, the expected size and type, and a SHA-256
+  hash of the first 4 KiB. The app requests that byte range after upload and again before posting
+  pending files. It compares the file header, prefix and reported size when available. A mismatch
+  after approval leaves the job approved for another attempt within its posting window. The alert
+  identifies the affected format and file number. Older drafts without fingerprints retain their
+  original behavior. Same-size damage beyond the sampled bytes can go undetected.
 - The Instagram container ID is saved (`status=publishing`) **before** `media_publish`. If the job
   dies there, the next run **reconciles** instead of re-posting. It asks Instagram for the container
-  status: `PUBLISHED` → recorded as published; `FINISHED` → published once; `ERROR`/`EXPIRED` →
-  marked failed (nothing was posted).
+  status. A `PUBLISHED` response records the post even during quiet hours or after the deadline.
+  If the original response was lost, its media ID may be missing, so analytics for that post
+  will be unavailable. A pending Telegram confirmation still goes through the channel check.
+- A `FINISHED` container can be sent only during the posting window, outside quiet hours,
+  with `AUTO_PUBLISH` enabled and Instagram quota available. It reuses the original slot.
+  Unreviewed automatic jobs have a 24-hour recovery window. For older jobs without a deadline,
+  the window starts at the last recorded update. Without either timestamp the app skips publication.
+  Temporary files remain available while recovery is pending within this window.
+- A dead container (`ERROR` or `EXPIRED`) can reopen the day for a retry only while the posting
+  window is open and neither destination has a recorded delivery or an uncertain send. A confirmed
+  Telegram post counts as live. An unresolved Telegram send with a dead Instagram container
+  requires checking the channel manually. The admin receives a warning.
 - Two posts per day: formats post strictly in order (reel, then carousel), so the saved container
   always belongs to the first format not yet recorded in `package.posts`. After a reconciled reel the
   job goes back to `approved` (lease cleared) and a later run posts the carousel. If the carousel's
@@ -508,7 +562,7 @@ renewal keeps failing, the bot warns you on Telegram 10 days before expiry.
   again (nothing lost). `mode: check` proves the look-up on the latest real post. A draft counts as
   published only when every destination is done; Instagram is never posted twice (its media id is stored).
 - Gemini health is remembered in `bk_settings`: after it fails in 2 runs in a row (`GEMINI_DEMOTE_AFTER`),
-  Groq goes first for 24 hours, then Gemini is tried again. Gemini requests time out after 45 s.
+  With `AI_PROVIDER=auto`, Groq goes first for 24 hours after 2 Gemini failures, then Gemini is tried again. The live config uses `AI_PROVIDER=gemini`, so Groq is not called. Gemini requests time out after 45 s.
 
 ## 5. Free-tier guards (hard stops — the code never enables billing)
 

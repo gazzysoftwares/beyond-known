@@ -163,7 +163,24 @@ def by_shot(order, shots):
     return picked + [r for r in order if all(r['url'] != x['url'] for x in picked)]
 
 
-def choose(queries, topic, folder, judge=None, count=3, shots=None):
+def opening_order(order, hook, shots):
+    """Choose the closest hook match among accepted clips, retaining later sentence cues."""
+    terms = images.words(hook)
+    if not terms or not order: return order
+    def score(r):
+        return len(terms & images.words(images.describe(r)))
+    first = max(order, key=score)
+    if not score(first): return order
+    ranked = [first] + [r for r in order if r is not first]
+    if not shots: return ranked
+    result = []
+    for i, r in enumerate(ranked):
+        cues = ([0] if i == 0 else []) + [s for s in r.get('_shot', []) if s != 0]
+        result.append(dict(r, _shot=cues))
+    return result
+
+
+def choose(queries, topic, folder, judge=None, count=3, shots=None, hook=''):
     """Up to `count` (2-4; up to MAX_SHOTS with `shots`) local clips for the reel: [{'path', 'seconds', **credit
     metadata}], or [] (the reel then uses the still photo). `judge(candidates)` (the AI, on thumbnails)
     returns the indexes of the clips that fit, best first, or [] when none does; without a verdict only clear
@@ -187,6 +204,7 @@ def choose(queries, topic, folder, judge=None, count=3, shots=None):
                     LOG.info('AI found fewer than two fitting clips among %s; the reel uses the still photo', len(cands[:look])); return []
         except Exception as e: LOG.warning('Clip judging unavailable (%s); using keyword ranking', type(e).__name__)
     if wide: order = by_shot(order, shots)
+    order = opening_order(order, hook, shots)
     folder = Path(folder); out = []; total = 0; count = max(2, min(MAX_SHOTS if wide else MAX_CLIPS, count))
     for r in order[:count + 2]:
         if len(out) >= count: break

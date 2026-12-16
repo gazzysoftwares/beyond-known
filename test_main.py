@@ -222,6 +222,38 @@ class Tests(unittest.TestCase):
             self.assertFalse(main.publish_approved(St(),None,'run','2026-12-05'))
 class StudioTests(unittest.TestCase):
     """Design system, beat-synced reel, music ranking and hashtag strategy."""
+    def test_display_type_keeps_highlighted_phrases_together(self):
+        d=main.design
+        lines=[d.tokens('THE ENDS **JOIN**'),d.tokens('**UP**')]
+        draw=main.ImageDraw.Draw(main.Image.new('RGB',(1,1)))
+        d._balance(lines,draw,d.font(120,'display'),812)
+        self.assertEqual(lines,[d.tokens('THE ENDS'),d.tokens('**JOIN UP**')])
+
+    def test_artwork_is_repeatable_and_moves_in_depth(self):
+        d=main.design
+        for i in range(3):
+            still=d.art(320,400,i).tobytes()
+            self.assertEqual(still,d.art(320,400,i).tobytes())
+            self.assertNotEqual(still,d.art(320,400,i,phase=1.3).tobytes())
+
+    def test_spoken_emphasis_uses_matching_word_timing_only(self):
+        d=main.design
+        words=[[w,i*0.5,i*0.5+0.4,False] for i,w in enumerate('Look closely. The loop crosses three times here.'.split())]
+        voice={'seconds':4.0,'words':words}
+        page={'text':'The loop crosses **three times**','start':0.95,'ends':[3.9]}
+        self.assertEqual(d.emphasis_frame({'reel_voice':voice},page),round((2.5-d.CAPTION_LEAD)*d.FPS))
+        self.assertIsNone(d.emphasis_frame({'reel_voice':dict(voice,timing='estimated')},page))
+        self.assertIsNone(d.emphasis_frame({'reel_voice':voice},dict(page,text='**Three loops**')))
+
+    def test_failed_stock_render_drops_unused_clip_credits(self):
+        d=main.design
+        p=dict(self.P)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(d,'footage',return_value=Path(tmp)/'stock.mp4'), \
+             patch.object(d,'_render',side_effect=RuntimeError('bad clip')),patch.object(d,'_motion_art',return_value=Path(tmp)/'reel.mp4'), \
+             patch.object(d.shutil,'which',return_value='ffmpeg'):
+            main.render(p,Path(tmp),'reel',None,[{'credit':'A'},{'credit':'B'}])
+        self.assertNotIn('clips',p)
+        self.assertTrue(p['motion_art'])
     P={'topic':'TurnTag malware','category':'Cybersecurity','hook':'Malware that rewrites **factory controllers**',
        'slides':[{'heading':'Malware that rewrites **factory controllers**','body':'A new strain targets the PLCs that run pumps.'},
                  {'heading':'It hit **2,000 controllers** in 6 countries','body':'Researchers traced the campaign to exposed devices.'},
@@ -299,6 +331,14 @@ class StudioTests(unittest.TestCase):
                     with Image.open(x) as im: self.assertEqual(im.size,(d.W,d.H_POST))
         im=Image.new('RGB',(400,300));y,size=d.rich(im,'word '*80,10,10,380,100,'body',40,20)  # hopeless fit: cut with an ellipsis, never an error
         self.assertLessEqual(y,10+100+20);self.assertEqual(size,20)
+        # Adjacent boxed words on one line share one highlight marker with a single space, not extra padding between them.
+        from PIL import ImageDraw
+        f=d.font(90,'display');dr=ImageDraw.Draw(Image.new('RGB',(1000,300)))
+        one_box=d._lines(dr,d.tokens('**BURSTING WITH**'),f,900,box=True)
+        self.assertEqual(len(one_box),1)
+        pads=d._line_pads(one_box[0],True);self.assertEqual(pads,[(True,False),(False,True)])
+        expected_w=dr.textlength('BURSTING',font=f)+dr.textlength(' ',font=f)+dr.textlength('WITH',font=f)+2*d._pad(f)
+        self.assertAlmostEqual(sum(dr.textlength(w,font=f)+d._pad(f)*(lp+rp) for (w,_),(lp,rp) in zip(one_box[0],pads))+dr.textlength(' ',font=f),expected_w,places=2)
     def test_music_ranking_prefers_energy_and_a_clear_beat(self):
         m=main.music;lib=m.library()
         self.assertTrue(all(isinstance(t.get('pulse'),(int,float)) and 60<=t['bpm']<=180 for t in lib))  # every track was measured
@@ -357,6 +397,17 @@ class StudioTests(unittest.TestCase):
     def voiced(self,seconds=20.0):
         toks=main.voice.tokens(self.VO);step=seconds/len(toks)
         return dict(self.P,voiceover=self.VO,reel_voice={'seconds':seconds,'words':[[w,round(i*step,3),round(i*step+step*0.8,3),hl] for i,(w,hl) in enumerate(toks)]})
+    def test_four_sentences_keep_hook_and_payoff_from_five_beats(self):
+        p=self.voiced()
+        p['reel_beats']=['Hook','First fact','Second fact','Third fact','Payoff']
+        words=p['reel_voice']['words']
+        for word in words:
+            word[0]=word[0].rstrip('.!?')
+        for i in range(1,5): words[i*len(words)//4-1][0]+='.'
+        shown=main.design.display_pages(p)
+        self.assertEqual([g['text'] for g in shown],[main.design.hook_text(p),'First fact','Third fact','Payoff'])
+        self.assertEqual(shown[-1]['ends'],[words[-1][2]])
+
     def test_voiceover_is_validated_and_covered_by_the_fact_check(self):
         import inspect
         ev=[{'url':'https://example.org/a'},{'url':'https://example.net/b'}]

@@ -57,6 +57,10 @@ def search(query, page_size=12):
     return r.json().get('results', [])
 
 
+def sharp_enough(width, height):
+    return width >= 1000 and height >= 900
+
+
 def download(url):
     if urlparse(url).scheme != 'https': raise ValueError('image URL is not https')
     for attempt in range(2):  # one polite retry when the host says "too many requests" / "busy"
@@ -76,7 +80,7 @@ def download(url):
     im = Image.open(io.BytesIO(bytes(data)))
     im.verify()  # structural check on untrusted bytes
     im = Image.open(io.BytesIO(bytes(data)))
-    if im.width < 1000 or im.height < 900: raise ValueError('image too small for a sharp 1080x1350 cover')
+    if not sharp_enough(*im.size): raise ValueError('image too small for a sharp 1080x1350 cover')
     return im.convert('RGB')
 
 
@@ -151,16 +155,22 @@ def pixabay_search(query, page_size=20):
     key = _env('PIXABAY_API_KEY')
     if not key: return []
     r = requests.get(PIXABAY_SEARCH, params={'key': key, 'q': query[:100], 'image_type': 'photo', 'safesearch': 'true',
-                                             'per_page': page_size, 'min_width': 1080, 'order': 'popular'}, headers=UA, timeout=15)
+                                             'per_page': page_size, 'min_width': 1080, 'min_height': 1080,
+                                             'order': 'popular'}, headers=UA, timeout=15)
     r.raise_for_status()
     out = []
     for it in r.json().get('hits', []):
         url = it.get('largeImageURL') or ''
         if not url.startswith('https://pixabay.com/'): continue
+        # largeImageURL caps the long edge, including on tall portraits.
+        w, h = it.get('imageWidth') or 0, it.get('imageHeight') or 0
+        scale = 1280 / max(1280, w, h)
+        w, h = round(w * scale), round(h * scale)
+        if not sharp_enough(w, h): continue
         out.append({'url': url, 'thumbnail': it.get('webformatURL') or '', 'title': (it.get('tags') or '').replace(',', ' '),
                     'creator': it.get('user') or '', 'license': 'pixabay', 'license_version': '', 'license_url': '',
                     'foreign_landing_url': it.get('pageURL') or '', 'source': 'pixabay',
-                    'width': it.get('imageWidth'), 'height': it.get('imageHeight'),
+                    'width': w, 'height': h,
                     'tags': [{'name': t.strip()} for t in (it.get('tags') or '').split(',') if t.strip()][:12]})
     return out
 
@@ -199,11 +209,11 @@ def candidates(queries, topic, keep=8, category='', sources=None):
             if not results: continue
         for r in results:
             url = r.get('url') or ''
-            if sources and r.get('source') not in sources: continue
+            # Filter by search provider above. Openverse preserves the upstream source (e.g. Flickr).
             if url in seen or urlparse(url).scheme != 'https' or r.get('license') not in LICENSES or AVOID.search(describe(r)): continue
             seen.add(url)
             w, h = r.get('width') or 0, r.get('height') or 0
-            if w and h and (w < 1000 or h < 900): continue  # sharp covers only
+            if w and h and not sharp_enough(w, h): continue
             overlap = len(want & words(describe(r)))
             shape = 1 if w and h and 0.6 <= h / w <= 1.4 else 0
             pro = {'nasa': 2, 'unsplash': 2, 'pixabay': 1}.get(r.get('source'), 0)  # curated, high-resolution photography
@@ -243,19 +253,19 @@ def thumbnail_b64(r, size=384):
 def choose(queries, topic, judge=None, category='', sources=None):
     """Return (PIL image, metadata) or None. `judge(candidates)` (the AI) returns the index of the best
     candidate or -1 when none fits; without a verdict only clear keyword matches are used. Any
-    failure means no photo: the cover falls back to the built-in artwork."""
+    failure returns control to the caller for the next cover option."""
     if isinstance(queries, str): queries = [queries]
     queries = [plain(q)[:60] for q in queries if isinstance(q, str) and q.strip()]
     if not queries: return None
     cands = candidates(queries, topic, category=category, sources=sources)
     if not cands:
-        LOG.info('No openly licensed image candidates for %s; using the built-in artwork', queries); return None
+        LOG.info('No openly licensed image candidates for %s', queries); return None
     how, order = 'keywords', [c for c in cands if c['_overlap'] >= 2]
     if judge:
         try:
             pick = judge(cands[:6])
             if pick == -1:
-                LOG.info('AI found no fitting photo among %s candidates; using the built-in artwork', len(cands[:6])); return None
+                LOG.info('AI found no fitting photo among %s candidates', len(cands[:6])); return None
             if isinstance(pick, int) and 0 <= pick < len(cands[:6]): how, order = 'ai', [cands[pick]]
         except Exception as e: LOG.warning('Photo judging unavailable (%s); using keyword ranking', type(e).__name__)
     for r in order[:3]:
@@ -265,7 +275,7 @@ def choose(queries, topic, judge=None, category='', sources=None):
         m = meta(r, how); track_download(r)
         LOG.info('Cover image (%s, query %r): %s', how, m['query'], m['credit'])
         return im, m
-    LOG.info('No photo matched the story well enough; using the built-in artwork'); return None
+    LOG.info('No usable matching photo'); return None
 
 
 GEN_MODELS = ['gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'gemini-2.5-flash-image']
@@ -359,7 +369,7 @@ def best_cover(queries, topic, judge=None, category='', prompt=''):
     if _env('UNSPLASH_ACCESS_KEY') or _env('PIXABAY_API_KEY'):
         found = choose(queries, topic, judge, category, sources=('unsplash', 'pixabay'))
         if found: return found
-    return illustration(prompt) or choose(queries, topic, judge, category)
+    return illustration(prompt) or choose(queries, topic, judge, category, sources=('openverse',))
 
 
 def find(query):
