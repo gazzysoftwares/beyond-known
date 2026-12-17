@@ -31,6 +31,41 @@ class AlternateStoryTests(unittest.TestCase):
         self.assertEqual(ai.call_args.args[0],main.FACT_CHECK)
         self.assertEqual(ai.call_args.args[1]['evidence'],self.evidence[2:])
 
+    def test_component_total_triggers_alternate_and_cannot_rescue_a_low_rating(self):
+        low=dict(self.low,brand_fit=93,fit_scores=dict(relevance=20,impact=10,evidence=20,clarity=15,novelty=13))
+        with patch.object(main,'ai',side_effect=[low,self.good,{'approved':True}]) as ai:
+            draft=main.editorial([],self.evidence,[])
+        self.assertEqual(draft['topic'],self.good['topic'])
+        self.assertEqual(ai.call_args.args[0],main.FACT_CHECK)
+        self.assertEqual(main.assess_fit(dict(self.low,fit_scores=dict.fromkeys(main.FIT_FIELDS,20)))['brand_fit'],78)
+
+    def test_invalid_breakdown_is_rejected_and_legacy_scores_are_preserved(self):
+        for bad in [True,21,-1,'15',None]:
+            scores=dict.fromkeys(main.FIT_FIELDS,19)
+            scores['impact']=bad
+            with self.assertRaisesRegex(ValueError,'Editorial skip'):
+                main.assess_fit(dict(self.good,fit_scores=scores))
+        self.assertEqual(main.assess_fit(self.low),self.low)
+        self.assertEqual(main.assess_fit(dict(fit_scores=dict.fromkeys(main.FIT_FIELDS,16)))['brand_fit'],80)
+
+    def test_rewrite_cannot_increase_rating(self):
+        with patch.object(main,'ai',side_effect=[dict(self.good,slides=[]),dict(self.good,brand_fit=99),{'approved':True}]):
+            draft=main.editorial([],self.evidence,[])
+        self.assertEqual(draft['brand_fit'],90)
+
+    def test_writer_must_supply_a_breakdown_and_fact_check_still_runs_at_80(self):
+        scored=dict(self.good,fit_scores=dict.fromkeys(main.FIT_FIELDS,16))
+        del scored['brand_fit']
+        with (patch.dict(os.environ,AI_PROVIDER='gemini',GEMINI_API_KEY='test'),
+              patch.dict(main.RUN,gemini_down=False),
+              patch.object(main,'ai_call',side_effect=[self.low,scored,{'approved':True}]) as call):
+            with self.assertRaisesRegex(ValueError,'omitted brand fit breakdown'):
+                main.editorial([],self.evidence,[])
+            result=main.editorial([],self.evidence,[])
+        self.assertEqual(result['brand_fit'],80)
+        self.assertEqual(call.call_args.args[1],main.FACT_CHECK)
+        self.assertNotIn('brand_fit (integer',call.call_args_list[1].args[1])
+
     def test_late_partner_reaches_groq_and_full_fact_check_on_retry(self):
         filler=[dict(url=f'https://feed.example/{i}',text=f'Bulletin{i}') for i in range(45)]
         a=dict(url='https://a.example/1',text='Bees master puzzles — Bumblebees learned to move colored blocks. '+'a'*550)
@@ -156,7 +191,16 @@ class RecoveryTests(unittest.TestCase):
             main.ai(main.FACT_CHECK,{'draft':{},'evidence':evidence})
         last=post.call_args.kwargs['json']['messages']
         self.assertIn(main.FACT_CHECK,last[0]['content'])
+        self.assertNotIn(main.FIT_PROMPT,last[0]['content'])
         self.assertEqual(json.loads(last[1]['content'])['evidence'],evidence)
+
+    def test_gemini_draft_uses_the_same_rubric(self):
+        response=Mock(ok=True)
+        response.json.return_value={'candidates':[{'content':{'parts':[{'text':'{"skip":true}'}]}}]}
+        with patch.object(main.requests,'post',return_value=response) as post:
+            main.ai('draft',dict(primary='news',evidence=[]))
+        instructions=post.call_args.kwargs['json']['systemInstruction']['parts'][0]['text']
+        self.assertIn(main.FIT_PROMPT,instructions)
 
     def test_short_request_keeps_late_second_source_and_ids(self):
         data=dict(primary='news',evidence=[dict(id=i,source='b' if i==16 else 'a',text='x'*1200)
@@ -164,6 +208,7 @@ class RecoveryTests(unittest.TestCase):
         with patch.dict(main.RUN,gemini_demoted=True),patch.object(main.requests,'post',return_value=reply({'skip':True})) as post:
             self.assertTrue(main.ai('large prompt',data)['skip'])
         messages=post.call_args.kwargs['json']['messages']
+        self.assertIn(main.FIT_PROMPT,messages[0]['content'])
         self.assertLess(len(json.dumps(messages)),12000)
         self.assertEqual([e['id'] for e in json.loads(messages[1]['content'])['evidence']],list(range(9))+[16])
         self.assertEqual(post.call_count,1)
