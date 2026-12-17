@@ -8,6 +8,45 @@ os.environ['BK_NO_DOTENV']='1'
 import main
 
 
+class AlternateStoryTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ,MIN_BRAND_FIT='80'))
+        self.enterContext(patch.dict(main.RUN,deadline=None))
+        self.evidence=[{'url':f'https://{n}.example/article','text':title} for n,title in enumerate([
+            'Router firmware patches released','New router firmware patches',
+            'Bees master tiny puzzles','Insects solve puzzles in a lab'])]
+        self.low=dict(topic='Router firmware patches',brand_fit=78,evidence_ids=[0,1])
+        self.good=dict(topic='Bees master puzzles',brand_fit=90,evidence_ids=[0,1],category='Biology',
+                       caption='Bees solved a puzzle.',hashtags=['#Bees'],
+                       brief=['How it works: A.','The key number: B.','Still unknown: C.'],
+                       slides=[dict(heading='Heading',body='Body text')]*5)
+
+    def test_replacement_uses_fresh_ids_and_must_pass_fact_check(self):
+        with patch.object(main,'ai',side_effect=[self.low,self.good,{'approved':True}]) as ai:
+            draft=main.editorial([],self.evidence,[])
+        self.assertEqual(draft['topic'],self.good['topic'])
+        second=ai.call_args_list[1].kwargs['small']
+        self.assertEqual(second['recent_topics'][0],self.low['topic'])
+        self.assertEqual([e['id'] for e in second['evidence']],[0,1])
+        self.assertEqual(ai.call_args.args[0],main.FACT_CHECK)
+        self.assertEqual(ai.call_args.args[1]['evidence'],self.evidence[2:])
+
+    def test_retry_is_bounded_and_cannot_rescore_the_same_topic(self):
+        for result in [dict(self.good,brand_fit=79),dict(self.good,topic=self.low['topic']),
+                       main.QuotaExceeded('cap'),RuntimeError('All AI providers failed')]:
+            with self.subTest(result=result),patch.object(main,'ai',side_effect=[self.low,result]) as ai:
+                with self.assertRaisesRegex(ValueError,'Brand fit below threshold'):
+                    main.editorial([],self.evidence,[])
+                self.assertEqual(ai.call_count,2)
+
+    def test_no_retry_without_time_or_sources_or_after_explicit_skip(self):
+        for n,seconds,response in [(3,300,self.low),(4,60,self.low),(4,300,dict(self.low,skip=True))]:
+            with patch.object(main,'time_left',return_value=seconds),patch.object(main,'ai',return_value=response) as ai:
+                with self.assertRaisesRegex(ValueError,'Brand fit below threshold|Editorial skip'):
+                    main.editorial([],self.evidence[:n],[])
+                ai.assert_called_once()
+
+
 def reply(value):
     response=Mock(ok=True,status_code=200)
     response.json.return_value={'choices':[{'message':{'content':json.dumps(value)}}]}
