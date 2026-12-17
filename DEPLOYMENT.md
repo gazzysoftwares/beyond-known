@@ -107,13 +107,13 @@ Repository → Settings → Secrets and variables → Actions.
 | Variables (plain text) | Example |
 |---|---|
 | `SUPABASE_URL` | `https://zojfhctgxhfeogpnzihk.supabase.co` (already set) |
-| `AI_PROVIDER` | `gemini` in the live config; prevents fallback to a provider that might meter usage |
+| `AI_PROVIDER` | `auto` enables failover. Pin `gemini` or `openai` to restrict calls to one provider. |
 | `GEMINI_MODEL` | Leave unset to discover available Flash models, or give a comma-separated list in preference order |
-| `GEMINI_TIMEOUT_SECONDS` | 60 seconds per request before trying another model |
+| `GEMINI_TIMEOUT_SECONDS` | Defaults to 40 seconds for one Flash attempt when a second provider is configured in auto mode, otherwise 60 seconds per Flash request. |
 | `AI_DAILY_REQUEST_LIMIT` | 20 generation attempts per provider, including timeouts, retries and model changes |
 | `QUALITY_REPORT` | Defaults to `on`. Sends a private seven-day digest to the configured Telegram admin. Use `off` to disable. |
 | `HOOK_EXPERIMENT_START` | Optional local start date in YYYY-MM-DD form. Leave blank to disable. For up to 14 published trial Reels, the writer alternates requests for number and consequence hooks when supported by the sources. The private digest compares shares and skip rates by the actual hook style at each observation window. |
-| `AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY` | Groq fallback is configured but inactive while `AI_PROVIDER=gemini`; enable only after verifying that account's no-charge tier |
+| `AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY` | In auto mode on api.groq.com, `openai/gpt-oss-120b` falls back to `qwen/qwen3.8-27b`. Both use the same daily request budget. Verify billing and rate limits in the Groq account. |
 | `AUTO_PUBLISH` | `false` until you have reviewed several drafts |
 | `IG_USER_ID`, `IG_API_VERSION` | from your Meta app |
 | `IG_INSIGHT_METRICS`, `IG_REEL_INSIGHT_METRICS` | optional API metrics stored with each post; the Reel metrics include average watch time and first-3-second skip rate |
@@ -562,7 +562,7 @@ renewal keeps failing, the bot warns you on Telegram 10 days before expiry.
   again (nothing lost). `mode: check` proves the look-up on the latest real post. A draft counts as
   published only when every destination is done; Instagram is never posted twice (its media id is stored).
 - Gemini health is remembered in `bk_settings`: after it fails in 2 runs in a row (`GEMINI_DEMOTE_AFTER`),
-  With `AI_PROVIDER=auto`, Groq goes first for 24 hours after 2 Gemini failures, then Gemini is tried again. The live config uses `AI_PROVIDER=gemini`, so Groq is not called. Gemini requests time out after 45 s.
+  With `AI_PROVIDER=auto`, Groq goes first for 24 hours after two failed Gemini runs. The draft test follows the same ordering without updating provider health. Groq receives a shorter discovery prompt and up to ten evidence excerpts. The fact check still uses the selected source excerpts. Use `CONTENT_MODE=auto` with Telegram review to defer outage alerts and offer a basic card on the final attempt. Editorial skips and rejected fact checks never trigger that fallback.
 
 ## 5. Free-tier guards (hard stops — the code never enables billing)
 
