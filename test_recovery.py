@@ -31,6 +31,58 @@ class AlternateStoryTests(unittest.TestCase):
         self.assertEqual(ai.call_args.args[0],main.FACT_CHECK)
         self.assertEqual(ai.call_args.args[1]['evidence'],self.evidence[2:])
 
+    def test_late_partner_reaches_groq_and_full_fact_check_on_retry(self):
+        filler=[dict(url=f'https://feed.example/{i}',text=f'Bulletin{i}') for i in range(45)]
+        a=dict(url='https://a.example/1',text='Bees master puzzles — Bumblebees learned to move colored blocks. '+'a'*550)
+        b=dict(url='https://b.example/2',text='How bees solve puzzles — Insects copied a trained partner. '+'b'*550)
+        reports=self.evidence[:2]+filler+[a,b]
+        with patch.dict(os.environ,GEMINI_API_KEY='test',AI_PROVIDER='gemini'), \
+             patch.object(main,'ai',side_effect=[self.low,self.good,{'approved':True}]) as ai:
+            draft=main.editorial([],reports,[])
+        second=ai.call_args_list[1]
+        compact=main.groq_draft(second.kwargs['small'])['evidence']
+        self.assertEqual([e['source'] for e in compact[:2]],['a.example','b.example'])
+        self.assertEqual([e['id'] for e in compact[:2]],[0,1])
+        self.assertEqual(len(compact),10)
+        self.assertEqual(draft['sources'],[a,b])
+        self.assertEqual(ai.call_args.args[1]['evidence'],[a,b])
+
+    def test_pairing_rejects_same_site_copies_stale_and_generic_matches(self):
+        filler=[dict(url=f'https://feed.example/{i}',text=f'Bulletin{i}') for i in range(11)]
+        a=dict(url='https://a.example/1',text='Lunar rover explores crater — A new vehicle landed near the southern rim.',date='2026-12-16')
+        for b in [dict(a,url='https://a.example/2',text='Lunar rover explores crater'),
+                  dict(a,url='https://b.example/2'),
+                  dict(a,url='https://b.example/2',text='Lunar rover explores crater',date='2026-12-01')]:
+            self.assertEqual(main.pair_reports(filler+[a,b]),filler+[a,b])
+        generic=[dict(url=f'https://{i}.example/',text='Space telescope discovery') for i in range(2)]
+        self.assertEqual(main.pair_reports(filler+generic),filler+generic)
+
+    def test_intro_can_link_headlines_and_distinct_stories_share_the_window(self):
+        reports=[dict(url=f'https://{i}.example/',text='Lunar rover explores crater') for i in range(12)]
+        pair=[dict(url='https://a.example/',text='Bees learn tricks — Colored blocks reveal insect learning'),
+              dict(url='https://b.example/',text='Teaching bees — Researchers moved colored blocks in a lab')]
+        ranked=main.pair_reports(reports+pair)
+        self.assertEqual(ranked[:4],reports[:2]+pair)
+        self.assertCountEqual(ranked,reports+pair)
+
+    def test_retry_prefers_a_different_subject_if_matches_are_equally_strong(self):
+        titles=['Moon rocket landing','Orbital sample returns','Quantum sensor milestone']
+        reports=[dict(url=f'https://site{i}.example/{j}',text=title+' — '+body)
+                 for j,title in enumerate(titles)
+                 for i,body in enumerate(['Reporting by one team','Separate analysis by another'])]
+        reports.extend(dict(url=f'https://feed.example/{i}',text=f'Bulletin{i}') for i in range(6))
+        ranked=main.pair_reports(reports)
+        self.assertEqual(ranked[:4],reports[:2]+reports[4:6])
+        retry=main.pair_reports(reports,excluded_topic='A different moon mission')
+        self.assertEqual(retry[:2],reports[4:6])
+        self.assertCountEqual(retry,reports)
+
+    def test_substantial_excerpts_beat_equal_headline_only_matches(self):
+        reports=[dict(url=f'https://{i}.example/',text='Lunar rover mission') for i in range(10)]
+        detailed=[dict(url=f'https://other{i}.example/',text='Pollinators navigate flowers — '+word*22)
+                  for i,word in enumerate(['garden ','meadow '])]
+        self.assertEqual(main.pair_reports(reports+detailed)[:2],detailed)
+
     def test_retry_is_bounded_and_cannot_rescore_the_same_topic(self):
         for result in [dict(self.good,brand_fit=79),dict(self.good,topic=self.low['topic']),
                        main.QuotaExceeded('cap'),RuntimeError('All AI providers failed')]:
@@ -115,6 +167,30 @@ class RecoveryTests(unittest.TestCase):
         self.assertLess(len(json.dumps(messages)),12000)
         self.assertEqual([e['id'] for e in json.loads(messages[1]['content'])['evidence']],list(range(9))+[16])
         self.assertEqual(post.call_count,1)
+
+    def test_writer_gets_extra_context_without_increasing_the_evidence_budget(self):
+        long='Observations '*35+'Only preliminary results. '+'Follow-up needed. '*60
+        items=[dict(url=f'https://{i}.example/news',text=long if i%2 else 'Short report') for i in range(10)]
+        original=[e.copy() for e in items]
+        for provider in ['auto','openai']:
+            with patch.dict(os.environ,AI_PROVIDER=provider,AI_EXCERPT_CHARS=''), \
+                 patch.dict(main.RUN,gemini_demoted=True),patch.object(main.requests,'post',return_value=reply({'skip':True})) as post:
+                with self.assertRaisesRegex(ValueError,'Editorial skip'): main.editorial([],items,[])
+            reports=json.loads(post.call_args.kwargs['json']['messages'][1]['content'])['evidence']
+            self.assertEqual([e['id'] for e in reports],list(range(10)))
+            self.assertLessEqual(sum(len(e['text']) for e in reports),4000)
+            self.assertEqual(reports[0]['text'],'Short report')
+            self.assertIn('Only preliminary results.',reports[1]['text'])
+            self.assertTrue(reports[1]['text'].endswith('…'))
+            self.assertEqual(items,original)
+
+    def test_custom_excerpt_limit_still_applies(self):
+        items=[dict(url=f'https://{i}.example/news',text='report '*100) for i in range(2)]
+        with patch.dict(os.environ,AI_EXCERPT_CHARS='160'),patch.dict(main.RUN,gemini_demoted=True), \
+             patch.object(main.requests,'post',return_value=reply({'skip':True})) as post:
+            with self.assertRaisesRegex(ValueError,'Editorial skip'): main.editorial([],items,[])
+        reports=json.loads(post.call_args.kwargs['json']['messages'][1]['content'])['evidence']
+        self.assertEqual([len(e['text']) for e in reports],[160,160])
 
     def test_pinned_model_does_not_switch(self):
         with patch.dict(os.environ,AI_PROVIDER='openai'),patch.object(main.requests,'post',side_effect=main.requests.ReadTimeout()) as post:
